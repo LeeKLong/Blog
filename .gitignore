@@ -50,6 +50,7 @@ tsconfig.tsbuildinfo
 .gemini/
 .antigravity/
 .cline/
+.workbuddy/
 
 # Temporary / Scratch files
 scratch_*

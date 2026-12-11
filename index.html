@@ -13,9 +13,7 @@
     <link href="https://fonts.loli.net/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Orbitron:wght@600;800;900&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     
-    <!-- APlayer & MetingJS -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/aplayer/dist/APlayer.min.css">
-    
+    <!-- APlayer 由 src/components/MusicPlayer.tsx 本地打包引入（不再依赖 CDN） -->
     <script>
       (function() {
         const saved = localStorage.getItem('endfield_theme');
@@ -31,8 +29,6 @@
   <body class="bg-endfield-bg text-endfield-text font-sans antialiased min-h-screen overflow-x-hidden selection:bg-endfield-yellow selection:text-black transition-colors duration-300">
     <div id="root"></div>
 
-    <script src="https://cdn.jsdelivr.net/npm/aplayer/dist/APlayer.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/meting@2/dist/Meting.min.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

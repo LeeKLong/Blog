@@ -56,3 +56,20 @@ body.dark-mode .aplayer.aplayer-fixed .aplayer-list, html.dark .aplayer.aplayer-
 body.dark-mode .aplayer .aplayer-list ol::-webkit-scrollbar-thumb, html.dark .aplayer .aplayer-list ol::-webkit-scrollbar-thumb { background-color: #3a3a3a; }
 body.dark-mode .aplayer .aplayer-list ol::-webkit-scrollbar-thumb:hover, html.dark .aplayer .aplayer-list ol::-webkit-scrollbar-thumb:hover { background-color: #555555; }
 
+
+/* 会员 / 版权受限曲目：名称置灰，不额外加文字标记 */
+.aplayer .aplayer-list ol li.ap-unplayable { cursor: default; }
+.aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-title { color: #b3bfc9 !important; }
+.aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-author,
+.aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-index { color: #c6d0d8 !important; }
+.aplayer .aplayer-list ol li.ap-unplayable:hover { background: #f8fafc; }
+.aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-cur { display: none; }
+
+body.dark-mode .aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-title,
+html.dark .aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-title { color: #5c5c5c !important; }
+body.dark-mode .aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-author,
+html.dark .aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-author,
+body.dark-mode .aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-index,
+html.dark .aplayer .aplayer-list ol li.ap-unplayable .aplayer-list-index { color: #4a4a4a !important; }
+body.dark-mode .aplayer .aplayer-list ol li.ap-unplayable:hover,
+html.dark .aplayer .aplayer-list ol li.ap-unplayable:hover { background: #181818; }

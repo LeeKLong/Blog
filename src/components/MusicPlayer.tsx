@@ -1,5 +1,175 @@
 import { useEffect, useRef } from 'react';
+import APlayer from 'aplayer';
+import 'aplayer/dist/APlayer.min.css';
 import '../styles/aplayer.css';
+
+/**
+ * 音乐播放器（QQ 音乐歌单）
+ *
+ * 为什么不用 Meting 的 `type=url` 直链？
+ * api.i-meto.com 这类公共 Meting 实例的取链分支已经失效（返回 404 / 空）：
+ * QQ 音乐的播放地址现在必须由 vkey 接口签名下发，公共实例拿不到。
+ *
+ * 现在的做法：
+ * 1. 仍然用 Meting 的 playlist 接口拿歌单元数据（标题 / 歌手 / 封面都正常）；
+ * 2. 逐批调用 QQ 音乐官方 vkey 接口（u.y.qq.com，JSONP 方式，无需登录）取播放地址；
+ *    —— 免费曲目可以拿到 purl，会员 / 版权受限曲目 purl 为空。
+ * 3. 会员曲目保留在列表里并加「· 会员」标记，点了会给提示，不再出现"全都没反应"的情况。
+ */
+
+const PLAYLIST_API =
+  'https://api.i-meto.com/meting/api?server=tencent&type=playlist&id=3148556956';
+const VKEY_API = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
+const AUDIO_CDN = 'https://aqqmusic.tc.qq.com/';
+const VKEY_BATCH = 80;
+
+type MetingTrack = {
+  title?: string;
+  name?: string;
+  author?: string;
+  artist?: string;
+  url?: string;
+  pic?: string;
+  cover?: string;
+};
+
+type PlayerAudio = {
+  name: string;
+  artist: string;
+  url: string;
+  cover: string;
+  lrc: string;
+  /** 保留 songmid，便于 vkey 过期时重新取链 */
+  mid?: string;
+};
+
+/** 从 Meting 的 url 里取出 QQ 音乐的 songmid */
+function songmidOf(url?: string): string {
+  if (!url) return '';
+  const m = url.match(/[?&]id=([^&]+)/);
+  return m ? m[1] : '';
+}
+
+let jsonpSeq = 0;
+
+/** JSONP —— u.y.qq.com 没有 CORS 头，但支持 format=jsonp，绕开跨域 */
+function jsonp<T>(url: string, timeout = 8000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const cb = `__qqvkey_${Date.now()}_${jsonpSeq++}`;
+    const script = document.createElement('script');
+    script.async = true;
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      try {
+        delete (window as unknown as Record<string, unknown>)[cb];
+      } catch {
+        /* noop */
+      }
+      script.remove();
+    };
+
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('vkey jsonp timeout'));
+    }, timeout);
+
+    (window as unknown as Record<string, unknown>)[cb] = (data: T) => {
+      cleanup();
+      resolve(data);
+    };
+
+    script.onerror = () => {
+      cleanup();
+      reject(new Error('vkey jsonp error'));
+    };
+
+    script.src = `${url}${url.includes('?') ? '&' : '?'}format=jsonp&callback=${cb}`;
+    document.head.appendChild(script);
+  });
+}
+
+/** 一批 songmid → { songmid: 可播放地址 } */
+async function resolveVkeyBatch(songmids: string[]): Promise<Record<string, string>> {
+  const payload = {
+    req_0: {
+      module: 'vkey.GetVkeyServer',
+      method: 'CgiGetVkey',
+      param: {
+        guid: String(Math.floor(Math.random() * 9e9) + 1e9),
+        songmid: songmids,
+        songtype: songmids.map(() => 0),
+        uin: '0',
+        loginflag: 1,
+        platform: '20',
+      },
+    },
+    comm: { uin: 0, format: 'json', ct: 24, cv: 0 },
+  };
+
+  const res = await jsonp<any>(`${VKEY_API}?data=${encodeURIComponent(JSON.stringify(payload))}`);
+  const info: any[] = res?.req_0?.data?.midurlinfo ?? [];
+  const map: Record<string, string> = {};
+
+  info.forEach((item, idx) => {
+    const mid = item?.songmid || songmids[idx];
+    const purl = typeof item?.purl === 'string' ? item.purl.trim() : '';
+    if (!mid || !purl) return;
+    map[mid] = /^https?:\/\//.test(purl) ? purl.replace(/^http:/, 'https:') : AUDIO_CDN + purl;
+  });
+
+  return map;
+}
+
+/** 全部 songmid 批量解析（分批顺序请求；某批失败即放弃后续，避免长时间空白） */
+async function resolveAllVkeys(songmids: string[]): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+  for (let i = 0; i < songmids.length; i += VKEY_BATCH) {
+    const chunk = songmids.slice(i, i + VKEY_BATCH);
+    try {
+      Object.assign(result, await resolveVkeyBatch(chunk));
+    } catch (err) {
+      console.warn('[MusicPlayer] vkey 批次失败，停止解析', err);
+      break;
+    }
+  }
+  return result;
+}
+
+/** 轻量提示，会员曲目点击时给出反馈 */
+function toast(message: string) {
+  const old = document.getElementById('aplayer-toast');
+  if (old) old.remove();
+
+  const el = document.createElement('div');
+  el.id = 'aplayer-toast';
+  el.textContent = message;
+  el.style.cssText = [
+    'position:fixed',
+    'left:50%',
+    'bottom:120px',
+    'transform:translateX(-50%)',
+    'padding:10px 18px',
+    'border-radius:10px',
+    'background:rgba(20,20,20,.9)',
+    'color:#e5fe00',
+    'font-size:13px',
+    'font-family:"Space Grotesk",system-ui,sans-serif',
+    'z-index:100000',
+    'pointer-events:none',
+    'box-shadow:0 6px 24px rgba(0,0,0,.35)',
+    'opacity:0',
+    'transition:opacity .2s ease',
+  ].join(';');
+  document.body.appendChild(el);
+  requestAnimationFrame(() => {
+    el.style.opacity = '1';
+  });
+  window.setTimeout(() => {
+    el.style.opacity = '0';
+    window.setTimeout(() => el.remove(), 250);
+  }, 2200);
+}
 
 export default function MusicPlayer() {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -7,66 +177,186 @@ export default function MusicPlayer() {
 
   useEffect(() => {
     if (!containerRef.current) return;
-    
-    // Fetch playlist from Meting API directly (QQ Music)
-    fetch('https://api.i-meto.com/meting/api?server=tencent&type=playlist&id=3148556956')
-      .then(res => res.json())
-      .then(audio => {
-        // @ts-ignore
-        if (window.APlayer && !aplayerInstance.current) {
-          // @ts-ignore
-          aplayerInstance.current = new window.APlayer({
-            container: containerRef.current,
-            fixed: true,
-            mini: true,
-            theme: '#e5fe00',
-            autoplay: false,
-            loop: 'all',
-            order: 'list',
-            preload: 'auto',
-            volume: 0.6,
-            listFolded: true,
-            listMaxHeight: '260px',
-            lrcType: 0,
-            audio: audio
+    let cancelled = false;
+    let idleTimer: number | undefined;
+
+    /** APlayer 已随包打包（不走 CDN），这里直接创建实例 */
+    const mountPlayer = (audios: PlayerAudio[], hasResolvedUrl: boolean) => {
+      if (aplayerInstance.current || !containerRef.current || cancelled) return;
+
+      const player = new APlayer({
+        container: containerRef.current,
+        fixed: true,
+        mini: true,
+        theme: '#e5fe00',
+        autoplay: false,
+        loop: 'all',
+        order: 'list',
+        preload: 'metadata',
+        volume: 0.6,
+        listFolded: true,
+        listMaxHeight: '260px',
+        lrcType: 0,
+        audio: audios,
+      });
+      aplayerInstance.current = player;
+
+      if (!hasResolvedUrl) {
+        console.warn('[MusicPlayer] 未取得任何可播放地址');
+        return player;
+      }
+
+      const playerEl: HTMLElement | null = document.querySelector('.aplayer.aplayer-fixed');
+      if (playerEl) {
+        // 不可播放的曲目：只把列表里的文字置灰，不改歌名
+        const markUnplayable = () => {
+          const listEl = playerEl.querySelector('.aplayer-list');
+          if (!listEl) return;
+          Array.prototype.forEach.call(listEl.querySelectorAll('li'), (li: HTMLElement, i: number) => {
+            li.classList.toggle('ap-unplayable', !audios[i]?.url);
           });
-        }
-      })
-      .catch((err) => {
-        console.error("Meting API Error:", err);
-        // Fallback to render the player UI even if network fails
-        // @ts-ignore
-        if (window.APlayer && !aplayerInstance.current) {
-          // @ts-ignore
-          aplayerInstance.current = new window.APlayer({
-            container: containerRef.current,
-            fixed: true,
-            autoplay: false,
-            audio: [{
-              name: '音乐接口超时 (Network Error)',
+        };
+        markUnplayable();
+        player.on?.('listswitch', markUnplayable);
+
+        // 列表点击拦截：会员曲目不再"点了没动静"
+        const listEl = playerEl.querySelector('.aplayer-list');
+        listEl?.addEventListener(
+          'click',
+          (event) => {
+            const target = event.target as HTMLElement | null;
+            const li = target?.closest('li');
+            if (!li || !li.parentElement) return;
+            const index = Array.prototype.indexOf.call(li.parentElement.children, li);
+            const audio = audios[index];
+            if (audio && !audio.url) {
+              event.stopPropagation();
+              event.preventDefault();
+              toast('该曲目为会员 / 版权受限，公共接口无播放地址');
+            }
+          },
+          true,
+        );
+
+        // 播放地址失效（vkey 过期 / 客户端异常）：先尝试重新取链，再降级提示
+        const retried = new Set<number>();
+        player.audio?.addEventListener('error', async () => {
+          const index = player.list?.index ?? 0;
+          const current = player.list?.audios?.[index];
+
+          if (!current || (!current.url && !current.mid)) {
+            toast('该曲目为会员 / 版权受限，公共接口无播放地址');
+            return;
+          }
+          if (retried.has(index)) {
+            toast('音频加载失败，换一首试试');
+            return;
+          }
+
+          retried.add(index);
+          if (!current.mid) {
+            toast('音频加载失败，换一首试试');
+            return;
+          }
+
+          try {
+            const map = await resolveVkeyBatch([current.mid]);
+            const fresh = map[current.mid];
+            if (!fresh) {
+              toast('该曲目为会员 / 版权受限，公共接口无播放地址');
+              return;
+            }
+            current.url = fresh;
+            player.audio.src = fresh;
+            player.play();
+          } catch {
+            toast('音频加载失败，换一首试试');
+          }
+        });
+      }
+
+      return player;
+    };
+
+    const loadPlaylist = async () => {
+      let tracks: MetingTrack[] = [];
+
+      try {
+        const res = await fetch(PLAYLIST_API);
+        const data = await res.json();
+        if (Array.isArray(data)) tracks = data as MetingTrack[];
+      } catch (err) {
+        console.error('[MusicPlayer] 歌单接口异常', err);
+      }
+
+      if (cancelled || !containerRef.current) return;
+
+      if (!tracks.length) {
+        mountPlayer(
+          [
+            {
+              name: '歌单加载失败 (Network Error)',
               artist: '系统提示',
               url: '',
-              cover: `${import.meta.env.BASE_URL}LEEKLONG.svg`
-            }]
-          });
+              cover: `${import.meta.env.BASE_URL}LEEKLONG.svg`,
+              lrc: '',
+            },
+          ],
+          false,
+        );
+        return;
+      }
+
+      const songmids = tracks.map((t) => songmidOf(t.url)).filter(Boolean);
+      let vkeys: Record<string, string> = {};
+
+      if (songmids.length) {
+        // 先用官方 vkey 接口把 397 首的播放地址批量换出来（约 1s）
+        try {
+          vkeys = await resolveAllVkeys(songmids);
+        } catch (err) {
+          console.warn('[MusicPlayer] vkey 解析失败', err);
         }
+      }
+
+      if (cancelled || !containerRef.current) return;
+
+      const audios: PlayerAudio[] = tracks.map((track, idx) => {
+        const mid = songmidOf(track.url) || songmids[idx] || '';
+        const playable = vkeys[mid] || '';
+        return {
+          name: track.title || track.name || '未知曲目',
+          artist: track.author || track.artist || '未知歌手',
+          url: playable,
+          cover: track.pic || track.cover || `${import.meta.env.BASE_URL}LEEKLONG.svg`,
+          lrc: '',
+          mid,
+        };
       });
+
+      const playableCount = audios.filter((a) => a.url).length;
+      console.info(`[MusicPlayer] 歌单 ${audios.length} 首，可播放 ${playableCount} 首`);
+
+      mountPlayer(audios, playableCount > 0);
+    };
+
+    loadPlaylist();
 
     // Idle collapse logic
     const IDLE_MS = 3000;
     const REGION = 130;
-    let lastX = -1, lastY = -1;
-    let idleTimer: any = null;
+    let lastX = -1;
+    let lastY = -1;
 
-    const checkAplayer = setInterval(() => {
+    const checkAplayer = window.setInterval(() => {
       const playerEl = document.querySelector('.aplayer.aplayer-fixed');
       if (!playerEl) return;
-      
+
       const switcher = playerEl.querySelector('.aplayer-miniswitcher');
       if (!switcher) return;
 
-      clearInterval(checkAplayer);
-      
+      window.clearInterval(checkAplayer);
+
       playerEl.classList.add('hide-cover');
 
       const isNarrow = () => playerEl.classList.contains('aplayer-narrow');
@@ -81,8 +371,8 @@ export default function MusicPlayer() {
       };
 
       const armIdle = () => {
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(hideCover, IDLE_MS);
+        window.clearTimeout(idleTimer);
+        idleTimer = window.setTimeout(hideCover, IDLE_MS);
       };
 
       const handleSwitcherClick = (e: Event) => {
@@ -104,16 +394,18 @@ export default function MusicPlayer() {
         lastY = e.clientY;
         armIdle();
       };
-      
+
       document.addEventListener('mousemove', handleMouseMove, { passive: true });
       armIdle();
     }, 500);
 
     return () => {
-      clearInterval(checkAplayer);
-      clearTimeout(idleTimer);
+      cancelled = true;
+      window.clearInterval(checkAplayer);
+      window.clearTimeout(idleTimer);
       if (aplayerInstance.current) {
         aplayerInstance.current.destroy();
+        aplayerInstance.current = null;
       }
     };
   }, []);
