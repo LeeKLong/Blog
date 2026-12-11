@@ -14,7 +14,8 @@ import '../styles/aplayer.css';
  * 1. 仍然用 Meting 的 playlist 接口拿歌单元数据（标题 / 歌手 / 封面都正常）；
  * 2. 逐批调用 QQ 音乐官方 vkey 接口（u.y.qq.com，JSONP 方式，无需登录）取播放地址；
  *    —— 免费曲目可以拿到 purl，会员 / 版权受限曲目 purl 为空。
- * 3. 会员曲目保留在列表里并加「· 会员」标记，点了会给提示，不再出现"全都没反应"的情况。
+ * 3. 会员曲目保留在列表里、名称置灰，点击给提示；
+ *    播放过程中遇到它们直接跳过（一次跳到下一首可播的，不逐首试）。
  */
 
 const PLAYLIST_API =
@@ -22,6 +23,11 @@ const PLAYLIST_API =
 const VKEY_API = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const AUDIO_CDN = 'https://aqqmusic.tc.qq.com/';
 const VKEY_BATCH = 80;
+
+/** 收起状态：鼠标离开多久后收起封面 */
+const HIDE_DELAY = 1200;
+/** 刚进站时保持展开的时长 */
+const FIRST_HIDE_DELAY = 4500;
 
 type MetingTrack = {
   title?: string;
@@ -178,7 +184,45 @@ export default function MusicPlayer() {
   useEffect(() => {
     if (!containerRef.current) return;
     let cancelled = false;
-    let idleTimer: number | undefined;
+
+    /** 封面收起 / 鼠标移入展开的交互 */
+    const setupCollapse = (playerEl: HTMLElement) => {
+      let hideTimer = 0;
+
+      // 列表已经展开（不是 mini 态）时不自动收起
+      const isExpanded = () => !playerEl.classList.contains('aplayer-narrow');
+
+      const showCover = () => {
+        window.clearTimeout(hideTimer);
+        playerEl.classList.remove('hide-cover');
+      };
+
+      const hideLater = (delay: number) => {
+        window.clearTimeout(hideTimer);
+        hideTimer = window.setTimeout(() => {
+          if (isExpanded()) return;
+          playerEl.classList.add('hide-cover');
+        }, delay);
+      };
+
+      playerEl.addEventListener('mouseenter', showCover);
+      playerEl.addEventListener('mouseleave', () => hideLater(HIDE_DELAY));
+      playerEl.addEventListener('touchstart', showCover, { passive: true });
+
+      const switcher = playerEl.querySelector('.aplayer-miniswitcher');
+      switcher?.addEventListener('click', () => {
+        // APlayer 自己完成了 mini / normal 的切换，这里只跟随新状态
+        if (isExpanded()) {
+          window.clearTimeout(hideTimer);
+          playerEl.classList.remove('hide-cover');
+        } else {
+          hideLater(HIDE_DELAY);
+        }
+      });
+
+      // 刚进站先展开一会儿，再自动收起
+      hideLater(FIRST_HIDE_DELAY);
+    };
 
     /** APlayer 已随包打包（不走 CDN），这里直接创建实例 */
     const mountPlayer = (audios: PlayerAudio[], hasResolvedUrl: boolean) => {
@@ -201,10 +245,27 @@ export default function MusicPlayer() {
       });
       aplayerInstance.current = player;
 
-      if (!hasResolvedUrl) {
-        console.warn('[MusicPlayer] 未取得任何可播放地址');
-        return player;
-      }
+      // 可播放的曲目下标（会员曲不在其中）
+      const playableIndices = audios.reduce<number[]>((acc, audio, index) => {
+        if (audio.url) acc.push(index);
+        return acc;
+      }, []);
+
+      const nextPlayableFrom = (from: number): number => {
+        if (!playableIndices.length) return -1;
+        const next = playableIndices.find((index) => index > from);
+        return next === undefined ? playableIndices[0] : next;
+      };
+
+      // 跳过会员曲：改写下标，一次跳到下一首可播的，而不是逐首试错
+      const originalSwitch = player.list.switch.bind(player.list);
+      player.list.switch = (index?: number) => {
+        if (typeof index === 'number' && audios[index] && !audios[index].url) {
+          const target = nextPlayableFrom(index);
+          if (target !== -1) index = target;
+        }
+        return originalSwitch(index);
+      };
 
       const playerEl: HTMLElement | null = document.querySelector('.aplayer.aplayer-fixed');
       if (playerEl) {
@@ -244,36 +305,59 @@ export default function MusicPlayer() {
           const index = player.list?.index ?? 0;
           const current = player.list?.audios?.[index];
 
-          if (!current || (!current.url && !current.mid)) {
-            toast('该曲目为会员 / 版权受限，公共接口无播放地址');
-            return;
-          }
+          if (!current) return;
           if (retried.has(index)) {
-            toast('音频加载失败，换一首试试');
+            toast('音频加载失败，正在跳到下一首');
             return;
           }
 
           retried.add(index);
-          if (!current.mid) {
-            toast('音频加载失败，换一首试试');
-            return;
-          }
+          if (!current.mid) return;
 
           try {
             const map = await resolveVkeyBatch([current.mid]);
             const fresh = map[current.mid];
-            if (!fresh) {
-              toast('该曲目为会员 / 版权受限，公共接口无播放地址');
-              return;
-            }
+            if (!fresh) return;
             current.url = fresh;
             player.audio.src = fresh;
             player.play();
           } catch {
-            toast('音频加载失败，换一首试试');
+            /* 交给上面的跳过逻辑 */
           }
         });
+
+        setupCollapse(playerEl);
       }
+
+      if (!hasResolvedUrl) {
+        console.warn('[MusicPlayer] 未取得任何可播放地址');
+        return player;
+      }
+
+      // 从第一首可播的开始，并尝试自动播放
+      const startIndex = playableIndices.length ? playableIndices[0] : 0;
+      originalSwitch(startIndex);
+      player.play();
+
+      // 浏览器拦自动播放时，等用户第一次交互再接着播
+      const detachGesture = () => {
+        document.removeEventListener('pointerdown', onFirstGesture, true);
+        document.removeEventListener('keydown', onFirstGesture, true);
+        document.removeEventListener('touchstart', onFirstGesture, true);
+      };
+      const onFirstGesture = () => {
+        if (!player.audio?.paused) {
+          detachGesture();
+          return;
+        }
+        player.play();
+        window.setTimeout(() => {
+          if (!player.audio?.paused) detachGesture();
+        }, 600);
+      };
+      document.addEventListener('pointerdown', onFirstGesture, true);
+      document.addEventListener('keydown', onFirstGesture, true);
+      document.addEventListener('touchstart', onFirstGesture, true);
 
       return player;
     };
@@ -311,7 +395,7 @@ export default function MusicPlayer() {
       let vkeys: Record<string, string> = {};
 
       if (songmids.length) {
-        // 先用官方 vkey 接口把 397 首的播放地址批量换出来（约 1s）
+        // 先用官方 vkey 接口把播放地址批量换出来（约 1s）
         try {
           vkeys = await resolveAllVkeys(songmids);
         } catch (err) {
@@ -342,67 +426,8 @@ export default function MusicPlayer() {
 
     loadPlaylist();
 
-    // Idle collapse logic
-    const IDLE_MS = 3000;
-    const REGION = 130;
-    let lastX = -1;
-    let lastY = -1;
-
-    const checkAplayer = window.setInterval(() => {
-      const playerEl = document.querySelector('.aplayer.aplayer-fixed');
-      if (!playerEl) return;
-
-      const switcher = playerEl.querySelector('.aplayer-miniswitcher');
-      if (!switcher) return;
-
-      window.clearInterval(checkAplayer);
-
-      playerEl.classList.add('hide-cover');
-
-      const isNarrow = () => playerEl.classList.contains('aplayer-narrow');
-      const inRegion = (x: number, y: number) => x >= 0 && x < REGION && y > window.innerHeight - REGION;
-
-      const hideCover = () => {
-        if (!isNarrow()) return; // 全展开状态不自动收起
-        if (inRegion(lastX, lastY)) return; // 光标停在左下角时保持展开
-        if (!playerEl.classList.contains('hide-cover')) {
-          playerEl.classList.add('hide-cover');
-        }
-      };
-
-      const armIdle = () => {
-        window.clearTimeout(idleTimer);
-        idleTimer = window.setTimeout(hideCover, IDLE_MS);
-      };
-
-      const handleSwitcherClick = (e: Event) => {
-        if (playerEl.classList.contains('hide-cover')) {
-          // 第一次点击：只显示封面
-          playerEl.classList.remove('hide-cover');
-          e.stopPropagation();
-          armIdle();
-        } else if (!isNarrow()) {
-          // 从全展开状态收起时，直接回到完全收起状态
-          playerEl.classList.add('hide-cover');
-        }
-      };
-
-      switcher.addEventListener('click', handleSwitcherClick, true);
-
-      const handleMouseMove = (e: MouseEvent) => {
-        lastX = e.clientX;
-        lastY = e.clientY;
-        armIdle();
-      };
-
-      document.addEventListener('mousemove', handleMouseMove, { passive: true });
-      armIdle();
-    }, 500);
-
     return () => {
       cancelled = true;
-      window.clearInterval(checkAplayer);
-      window.clearTimeout(idleTimer);
       if (aplayerInstance.current) {
         aplayerInstance.current.destroy();
         aplayerInstance.current = null;
