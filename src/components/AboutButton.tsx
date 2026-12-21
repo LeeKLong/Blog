@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import { getAutoplay, setAutoplay, subscribeAutoplay } from '../utils/autoplay'
 
 /** Top-right "about" button that reveals where the artwork and fonts come from. */
 export default function AboutButton() {
   const [open, setOpen] = useState(false)
+  const [autoplay, setAutoplayLocal] = useState(getAutoplay)
   const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => subscribeAutoplay(() => setAutoplayLocal(getAutoplay())), [])
 
   useEffect(() => {
     if (!open) return
@@ -38,6 +42,20 @@ export default function AboutButton() {
       {open && (
         <section id="about-panel" className="liquid-glass about-panel" aria-label="关于">
           <h2 className="about-title">关于</h2>
+          <div className="about-option">
+            <span id="autoplay-label">自动播放音乐</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoplay}
+              aria-labelledby="autoplay-label"
+              title="自动播放音乐"
+              className="about-toggle"
+              onClick={() => setAutoplay(!autoplay)}
+            >
+              <span className="about-toggle-knob" aria-hidden="true" />
+            </button>
+          </div>
           <p className="about-text">
             背景是 WebGL 实时渲染的 Chrome 液态金属渐变，场景来自{' '}
             <a

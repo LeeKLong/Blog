@@ -115,6 +115,28 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   line-height: 1;
 }
 
+/* ---------- Top-left logo ---------- */
+
+.site-logo {
+  position: fixed;
+  top: 20px;
+  left: 20px;
+  z-index: 30;
+  display: flex;
+  width: 40px;
+  height: 40px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: ui-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) 1.05s both;
+}
+
+.site-logo svg {
+  display: block;
+  width: 40px;
+  height: 40px;
+}
+
 .about-button:hover,
 .about-button[aria-expanded="true"] {
   color: #fff;
@@ -157,6 +179,176 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   margin: 0;
 }
 
+.about-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 13px;
+}
+
+/* Pill switch: hollow ring knob when off, solid white knob when on. */
+.about-toggle {
+  position: relative;
+  flex: none;
+  width: 48px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  transition: background-color 0.25s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.about-toggle[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.about-toggle-knob {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  box-sizing: border-box;
+  width: 23px;
+  height: 16px;
+  border: 3px solid #fff;
+  border-radius: 999px;
+  background: transparent;
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease;
+}
+
+.about-toggle[aria-checked="true"] .about-toggle-knob {
+  transform: translateX(17px);
+  background: #fff;
+}
+
+.about-toggle:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.55);
+  outline-offset: 2px;
+}
+
+/* ---------- First-visit autoplay prompt ---------- */
+
+.autoplay-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(4, 10, 16, 0.42);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: prompt-fade 0.4s ease both;
+}
+
+.autoplay-dialog {
+  width: min(340px, 100%);
+  padding: 22px 22px 18px;
+  border-radius: 20px;
+  background: rgba(11, 24, 35, 0.64);
+  -webkit-backdrop-filter: blur(24px) saturate(120%);
+  backdrop-filter: blur(24px) saturate(120%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 24px 60px rgba(2, 8, 16, 0.45);
+  color: #fff;
+  animation: prompt-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.autoplay-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.autoplay-desc {
+  margin: 8px 0 18px;
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.autoplay-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.autoplay-btn {
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.autoplay-btn-ghost {
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.autoplay-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.autoplay-btn-primary {
+  border: 1px solid transparent;
+  background: #f6f6fb;
+  color: #0b1823;
+  font-weight: 600;
+}
+
+.autoplay-btn-primary:hover {
+  background: #fff;
+}
+
+.autoplay-btn:active {
+  transform: scale(0.97);
+}
+
+.autoplay-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.65);
+  outline-offset: 2px;
+}
+
+@keyframes prompt-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes prompt-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .about-text + .about-text {
   margin-top: 10px;
   color: rgba(255, 255, 255, 0.62);
@@ -187,13 +379,20 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .site-logo,
   .about-dock,
   .about-panel {
     animation: none;
   }
 
-  .about-button {
+  .about-button,
+  .about-toggle,
+  .about-toggle-knob,
+  .autoplay-overlay,
+  .autoplay-dialog,
+  .autoplay-btn {
     transition: none;
+    animation: none;
   }
 }
 

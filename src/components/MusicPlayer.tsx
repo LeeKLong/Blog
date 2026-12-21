@@ -4,6 +4,7 @@ import 'aplayer/dist/APlayer.min.css';
 import '../styles/aplayer.css';
 import { jsonp } from '../utils/jsonp';
 import { updateNowPlaying } from '../utils/nowPlaying';
+import { getAutoplay, hasAutoplayChoice, subscribeAutoplay } from '../utils/autoplay';
 
 /**
  * 音乐播放器（QQ 音乐歌单）
@@ -145,6 +146,7 @@ function toast(message: string) {
 export default function MusicPlayer() {
   const containerRef = useRef<HTMLDivElement>(null);
   const aplayerInstance = useRef<any>(null);
+  const stopAutoplayRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -329,31 +331,54 @@ export default function MusicPlayer() {
         return player;
       }
 
-      // 从第一首可播的开始，并尝试自动播放
+      // 从第一首可播的开始；是否自动播放由「关于」里的开关决定
       const startIndex = playableIndices.length ? playableIndices[0] : 0;
       originalSwitch(startIndex);
       publishTrack();
-      player.play();
 
-      // 浏览器拦自动播放时，等用户第一次交互再接着播
-      const detachGesture = () => {
-        document.removeEventListener('pointerdown', onFirstGesture, true);
-        document.removeEventListener('keydown', onFirstGesture, true);
-        document.removeEventListener('touchstart', onFirstGesture, true);
+      // 自动播放：开关打开时进站即尝试播放；被浏览器拦截时等首次交互再续播。
+      let detachGesture: (() => void) | null = null;
+      const stopWaitingGesture = () => {
+        detachGesture?.();
+        detachGesture = null;
       };
-      const onFirstGesture = () => {
-        if (!player.audio?.paused) {
-          detachGesture();
-          return;
-        }
+      const waitForGesture = () => {
+        if (detachGesture || !getAutoplay() || !player.audio?.paused) return;
+        const onFirstGesture = () => {
+          stopWaitingGesture();
+          if (getAutoplay() && player.audio?.paused) player.play();
+        };
+        document.addEventListener('pointerdown', onFirstGesture, true);
+        document.addEventListener('keydown', onFirstGesture, true);
+        document.addEventListener('touchstart', onFirstGesture, true);
+        detachGesture = () => {
+          document.removeEventListener('pointerdown', onFirstGesture, true);
+          document.removeEventListener('keydown', onFirstGesture, true);
+          document.removeEventListener('touchstart', onFirstGesture, true);
+        };
+      };
+      player.on?.('play', stopWaitingGesture);
+
+      // 首次到访先不播，等访客在弹窗里做出选择；之后按保存的开关值自动播放
+      if (hasAutoplayChoice() && getAutoplay()) {
         player.play();
-        window.setTimeout(() => {
-          if (!player.audio?.paused) detachGesture();
-        }, 600);
+        waitForGesture();
+      }
+
+      const unsubscribeAutoplay = subscribeAutoplay(() => {
+        const audio = player.audio;
+        if (!audio) return;
+        stopWaitingGesture();
+        // 关掉开关只代表以后不再自动播，正在放的音乐保持不动；
+        // 打开开关时如果暂停中，点开关本身就是一次用户手势，直接接着播。
+        if (getAutoplay() && audio.paused) {
+          player.play();
+        }
+      });
+      stopAutoplayRef.current = () => {
+        unsubscribeAutoplay();
+        stopWaitingGesture();
       };
-      document.addEventListener('pointerdown', onFirstGesture, true);
-      document.addEventListener('keydown', onFirstGesture, true);
-      document.addEventListener('touchstart', onFirstGesture, true);
 
       return player;
     };
@@ -424,6 +449,8 @@ export default function MusicPlayer() {
 
     return () => {
       cancelled = true;
+      stopAutoplayRef.current?.();
+      stopAutoplayRef.current = null;
       if (aplayerInstance.current) {
         aplayerInstance.current.destroy();
         aplayerInstance.current = null;

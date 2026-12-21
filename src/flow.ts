@@ -65,6 +65,8 @@ export interface ChromeFlowOptions {
 }
 
 export interface ChromeFlow {
+  /** Morph the five gradient stops to a new palette (smoothly, unless reduced motion). */
+  setPalette(palette: ChromePalette): void
   /** Stop the animation and release GPU resources. */
   dispose(): void
 }
@@ -254,6 +256,7 @@ export function createChromeFlow(
   const palette = new Float32Array(
     (options.palette ?? CHROME_PALETTE).flatMap(hexToRgb),
   )
+  const paletteTarget = palette.slice()
 
   let elapsed = 0
   /** Milliseconds since mount, clamped to introDuration. */
@@ -264,7 +267,19 @@ export function createChromeFlow(
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const frameInterval = 1000 / Math.max(1, cfg.maxFps)
 
-  const draw = () => {
+  const draw = (dtSeconds = 0) => {
+    // Ease the live palette toward the target so track changes bleed in softly.
+    if (dtSeconds > 0) {
+      let away = 0
+      const k = 1 - Math.exp(-dtSeconds / 0.9)
+      for (let i = 0; i < palette.length; i += 1) {
+        const diff = paletteTarget[i] - palette[i]
+        palette[i] += diff * k
+        if (Math.abs(diff) > away) away = Math.abs(diff)
+      }
+      if (away < 0.0005) palette.set(paletteTarget)
+    }
+
     const { width: w, height: h } = canvas
 
     // Entrance: the sheet starts as a dim, flat, heavily softened diagonal and
@@ -325,7 +340,7 @@ export function createChromeFlow(
     const step = Math.min(delta, 100)
     elapsed += (step / 1000) * (cfg.speed / 100)
     if (introTime < cfg.introDuration) introTime = Math.min(cfg.introDuration, introTime + step)
-    draw()
+    draw(step / 1000)
   }
 
   resize()
@@ -336,6 +351,14 @@ export function createChromeFlow(
   raf = requestAnimationFrame(tick)
 
   return {
+    setPalette(next) {
+      if (disposed) return
+      paletteTarget.set(next.flatMap(hexToRgb))
+      if (reducedMotion.matches) {
+        palette.set(paletteTarget)
+        draw()
+      }
+    },
     dispose() {
       if (disposed) return
       disposed = true
