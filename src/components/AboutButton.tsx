@@ -62,7 +62,7 @@ export default function AboutButton() {
           <p className="about-text">
             字体：Cormorant Garamond、站酷小薇体（via fonts.loli.net）。
             <br />
-            图标：Remix Icon、Simple Icons。
+            图标：Remix Icon、Simple Icons、Arcticons。
           </p>
         </section>
       )}
