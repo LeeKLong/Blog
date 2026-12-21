@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { fetchLyrics, parseLrc, type LyricLine } from '../utils/lyrics'
+import {
+  computeCharEnds,
+  fetchLyrics,
+  type LyricLine,
+} from '../utils/lyrics'
+import { getLyricWind, subscribeLyricWind } from '../utils/lyricWind'
 import { getNowPlaying, subscribeNowPlaying } from '../utils/nowPlaying'
 import { setStage } from '../utils/stage'
 import LyricParticles from './LyricParticles'
@@ -38,6 +43,7 @@ export default function Lyrics() {
     subscribeNowPlaying,
     getNowPlaying,
   )
+  const windEnabled = useSyncExternalStore(subscribeLyricWind, getLyricWind)
   const [rawLines, setRawLines] = useState<LyricLine[] | null>(null)
 
   useEffect(() => {
@@ -53,8 +59,7 @@ export default function Lyrics() {
     let cancelled = false
     setRawLines(null)
     fetchLyrics(mid)
-      .then((lrc) => {
-        const parsed = parseLrc(lrc)
+      .then((parsed) => {
         const result = parsed.length ? parsed : null
         lyricCache.set(mid, result)
         if (!cancelled) setRawLines(result)
@@ -88,6 +93,13 @@ export default function Lyrics() {
   const prev = current && lines && index > 0 ? lines[index - 1] : null
   const next = current && lines && index < lines.length - 1 ? lines[index + 1] : null
   const hasLine = current !== null
+
+  /** When each character of the current line finishes being sung. */
+  const charEnds = useMemo(() => {
+    if (!current || !lines || index < 0) return null
+    const nextTime = index + 1 < lines.length ? lines[index + 1].time : null
+    return computeCharEnds(current, nextTime)
+  }, [current, lines, index])
 
   const [phase, setPhase] = useState<Phase>('idle')
   const phaseRef = useRef<Phase>('idle')
@@ -155,6 +167,8 @@ export default function Lyrics() {
         current={current?.text ?? null}
         prev={prev?.text ?? null}
         next={next?.text ?? null}
+        charEnds={charEnds}
+        wind={windEnabled}
         visible={lyricVisible}
         leaving={phase === 'leaving'}
       />

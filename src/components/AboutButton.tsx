@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { getAutoplay, setAutoplay, subscribeAutoplay } from '../utils/autoplay'
+import { getLyricWind, setLyricWind, subscribeLyricWind } from '../utils/lyricWind'
 
 /** Top-right "about" button that reveals where the artwork and fonts come from. */
 export default function AboutButton() {
   const [open, setOpen] = useState(false)
   const [autoplay, setAutoplayLocal] = useState(getAutoplay)
+  const [lyricWind, setLyricWindLocal] = useState(getLyricWind)
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => subscribeAutoplay(() => setAutoplayLocal(getAutoplay())), [])
+  useEffect(() => subscribeLyricWind(() => setLyricWindLocal(getLyricWind())), [])
 
   useEffect(() => {
     if (!open) return
@@ -52,6 +55,20 @@ export default function AboutButton() {
               title="自动播放音乐"
               className="about-toggle"
               onClick={() => setAutoplay(!autoplay)}
+            >
+              <span className="about-toggle-knob" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="about-option">
+            <span id="lyric-wind-label">逐字随风飘散</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={lyricWind}
+              aria-labelledby="lyric-wind-label"
+              title="逐字随风飘散"
+              className="about-toggle"
+              onClick={() => setLyricWind(!lyricWind)}
             >
               <span className="about-toggle-knob" aria-hidden="true" />
             </button>

@@ -3,7 +3,7 @@ import APlayer from 'aplayer';
 import 'aplayer/dist/APlayer.min.css';
 import '../styles/aplayer.css';
 import { jsonp } from '../utils/jsonp';
-import { updateNowPlaying } from '../utils/nowPlaying';
+import { setPlaybackTimeProvider, updateNowPlaying } from '../utils/nowPlaying';
 import { getAutoplay, hasAutoplayChoice, subscribeAutoplay } from '../utils/autoplay';
 
 /**
@@ -211,6 +211,7 @@ export default function MusicPlayer() {
         audio: audios,
       });
       aplayerInstance.current = player;
+      setPlaybackTimeProvider(() => player.audio?.currentTime ?? 0);
 
       // 将当前曲目与播放进度同步给歌词等订阅者
       // 注意：APlayer 的 listswitch 事件在更新 list.index 之前触发，所以优先用事件里的下标
@@ -451,6 +452,7 @@ export default function MusicPlayer() {
       cancelled = true;
       stopAutoplayRef.current?.();
       stopAutoplayRef.current = null;
+      setPlaybackTimeProvider(null);
       if (aplayerInstance.current) {
         aplayerInstance.current.destroy();
         aplayerInstance.current = null;

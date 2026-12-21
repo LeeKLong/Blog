@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { getPlaybackTime } from '../utils/nowPlaying'
 
 const FONT_STACK =
   '"Cormorant Garamond", "ZCOOL XiaoWei", "Songti SC", "STSong", "SimSun", serif'
@@ -17,6 +18,10 @@ interface SceneProps {
   current: string | null
   prev: string | null
   next: string | null
+  /** End time (playback seconds) for each non-space character of `current`. */
+  charEnds: number[] | null
+  /** Once a character is sung, let its dust drift off in the breeze. */
+  wind: boolean
   visible: boolean
   /** Paused: the line lets go of its dust and disperses. */
   leaving: boolean
@@ -26,6 +31,8 @@ interface Point {
   x: number
   y: number
   alpha: number
+  /** Playback second at which this pixel's character is sung; Infinity = never drifts. */
+  windAt: number
 }
 
 interface Particle {
@@ -38,6 +45,25 @@ interface Particle {
   vy: number
   size: number
   alpha: number
+  windAt: number
+  /** Playback second when the drift began; -1 while still attached to the glyph. */
+  windStart: number
+  /** Where this grain let go of the glyph (may be displaced by the pointer). */
+  windOx: number
+  windOy: number
+  windDir: number
+  windSpeed: number
+  windTtl: number
+  windPhase: number
+  windFreq: number
+}
+
+interface CharBox {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+  windAt: number
 }
 
 interface Ghost {
@@ -49,6 +75,8 @@ interface Ghost {
   alpha: number
   life: number
   ttl: number
+  /** Velocity decay per second; soft wind drifts far, bursts stop quickly. */
+  drag: number
 }
 
 interface Layout {
@@ -111,17 +139,42 @@ function wrapText(
   return lines
 }
 
+/** Remaining brightness of a particle that is drifting away in the wind. */
+function windFade(p: Particle, playTime: number): number {
+  if (p.windStart < 0) return 1
+  const age = playTime - p.windStart
+  if (age < 0) return 1
+  const u = age / p.windTtl
+  if (u >= 1) return 0
+  return (1 - u) ** 1.35
+}
+
+/** Analytic drift: eases off the glyph into a breeze toward the upper right. */
+function placeWind(p: Particle, age: number) {
+  const ramp = 1 - Math.exp(-age * 2.4)
+  const travel = p.windSpeed * (age - ramp / 2.4)
+  // Sway grows out of zero so the dust never pops sideways on release.
+  const sway = Math.sin(p.windPhase + age * p.windFreq) * 15 * Math.min(1, age * 2.2)
+  const cos = Math.cos(p.windDir)
+  const sin = Math.sin(p.windDir)
+  p.x = p.windOx + cos * travel - sin * sway
+  p.y = p.windOy + sin * travel + cos * sway
+}
+
 /**
  * The running lyric rendered as chrome dust: every glyph is sampled into
  * particles, the active line sits big in the centre (where LeeKLong lives),
  * and previous / next lines hover dim above and below. Changing lines blows
  * the old dust apart and re-forms the new ones; the pointer gently scatters
- * whatever it brushes past.
+ * whatever it brushes past. With the wind option on, dust belonging to a
+ * character that has already been sung drifts away and fades.
  */
 export default function LyricParticles({
   current,
   prev,
   next,
+  charEnds,
+  wind,
   visible,
   leaving,
 }: SceneProps) {
@@ -145,6 +198,9 @@ export default function LyricParticles({
     let ghosts: Ghost[] = []
     let isVisible = false
     let isLeaving = false
+    /** Wind option live state and the current line's per-character end times. */
+    let windEnabled = false
+    let liveCharEnds: number[] | null = null
     let scene: { current: string | null; prev: string | null; next: string | null } = {
       current: null,
       prev: null,
@@ -156,6 +212,8 @@ export default function LyricParticles({
     let disposed = false
     let fadeStart = 0
     let fadeDuration = 0
+    /** Timestamp after which newly scattered dust has settled enough for release. */
+    let windReadyAt = 0
     let resizeTimer: number | undefined
     let fontToken = 0
     let off: HTMLCanvasElement | null = null
@@ -259,15 +317,67 @@ export default function LyricParticles({
       })
 
       const data = o.getImageData(0, 0, cw, ch).data
+
+      // Box of every non-space character on the active line, so sampled pixels
+      // can be linked to the moment that character finishes being sung.
+      const boxes: CharBox[] = []
+      if (liveCharEnds?.length && layout.curLines.length) {
+        const ends = liveCharEnds
+        o.font = layout.curFont
+        let k = 0
+        layout.curLines.forEach((line, lineIndex) => {
+          const chars = Array.from(line)
+          const xStart = width / 2 - o.measureText(line).width / 2
+          const cy = layout.curTop + (lineIndex + 0.5) * layout.curLineH
+          let prevW = 0
+          for (let i = 0; i < chars.length; i++) {
+            const nextW = o.measureText(chars.slice(0, i + 1).join('')).width
+            if (!/\s/.test(chars[i])) {
+              const end = ends[k]
+              k += 1
+              if (typeof end === 'number' && Number.isFinite(end)) {
+                boxes.push({
+                  x0: xStart + prevW,
+                  x1: xStart + nextW,
+                  y0: cy - layout.curLineH / 2,
+                  y1: cy + layout.curLineH / 2,
+                  windAt: end,
+                })
+              }
+            }
+            prevW = nextW
+          }
+        })
+      }
+
       const points: Point[] = []
+      const curTop = layout.curTop
+      const curBottom = layout.curTop + layout.curLines.length * layout.curLineH
       for (let y = 0; y < ch; y += step) {
         for (let x = 0; x < cw; x += step) {
           const a = data[(y * cw + x) * 4 + 3]
           if (a > 64) {
+            const px = (x + 0.5) / dpr
+            const py = layout.y0 + (y + 0.5) / dpr
+            let windAt = Infinity
+            if (boxes.length && py >= curTop && py <= curBottom) {
+              for (const box of boxes) {
+                if (
+                  px >= box.x0 &&
+                  px <= box.x1 &&
+                  py >= box.y0 &&
+                  py <= box.y1
+                ) {
+                  windAt = box.windAt
+                  break
+                }
+              }
+            }
             points.push({
-              x: (x + 0.5) / dpr,
-              y: layout.y0 + (y + 0.5) / dpr,
+              x: px,
+              y: py,
               alpha: Math.min(1, (a / 255) ** 0.72),
+              windAt,
             })
           }
         }
@@ -335,11 +445,24 @@ export default function LyricParticles({
           vy: 0,
           size: 0.78 + Math.random() * 0.8 + p.alpha * 0.45,
           alpha: p.alpha,
+          windAt: p.windAt,
+          windStart: -1,
+          windOx: p.x,
+          windOy: p.y,
+          // A gentle breeze heading up and to the right, varied per grain.
+          windDir: -0.46 + (Math.random() - 0.5) * 0.56,
+          windSpeed: 34 + Math.random() * 86,
+          windTtl: 1.15 + Math.random() * 0.95,
+          windPhase: Math.random() * Math.PI * 2,
+          windFreq: 2.6 + Math.random() * 3.2,
         }
       })
 
       fadeDuration = scatter ? 680 : 0
       fadeStart = performance.now()
+      // Scattered dust needs most of a second on the springs before it has
+      // settled onto its glyph; releasing it earlier peels it off mid-air.
+      windReadyAt = fadeStart + (scatter ? 540 : 0)
       wake()
     }
 
@@ -351,28 +474,57 @@ export default function LyricParticles({
       }
       const cx = width / 2
       const cy = height / 2
-      ghosts = particles.map((p) => {
+      const playTime = getPlaybackTime()
+      // With the wind on, a line change shouldn't blow the old dust outwards:
+      // whatever is still aloft just keeps riding the same breeze and fades.
+      // Pausing still uses the radial burst as its "disperse" gesture.
+      const softWind = !leave && windEnabled
+      ghosts = []
+      for (const p of particles) {
+        const fade = windFade(p, playTime)
+        if (fade <= 0.02) continue
+        if (softWind) {
+          const started = p.windStart >= 0
+          const age = started ? Math.max(0, playTime - p.windStart) : 0
+          const speed = started
+            ? p.windSpeed * (1 - Math.exp(-2.4 * age))
+            : p.windSpeed * 0.3
+          ghosts.push({
+            x: p.x,
+            y: p.y,
+            vx: Math.cos(p.windDir) * speed,
+            vy: Math.sin(p.windDir) * speed,
+            size: p.size,
+            alpha: p.alpha * fade,
+            life: 0,
+            ttl: started ? Math.max(0.3, p.windTtl - age) : 0.9 + Math.random() * 0.5,
+            drag: 0.15,
+          })
+          continue
+        }
         const dx = p.x - cx
         const dy = p.y - cy
         const d = Math.hypot(dx, dy) || 1
         const speed = leave ? 90 + Math.random() * 300 : 40 + Math.random() * 260
-        return {
+        ghosts.push({
           x: p.x,
           y: p.y,
           vx: p.vx + (dx / d) * speed + (Math.random() - 0.5) * 50,
           vy: p.vy + (dy / d) * speed * 0.75 + (Math.random() - 0.5) * 50,
           size: p.size,
-          alpha: p.alpha,
+          alpha: p.alpha * fade,
           life: 0,
           ttl: leave ? 0.46 + Math.random() * 0.26 : 0.42 + Math.random() * 0.26,
-        }
-      })
+          drag: 2.4,
+        })
+      }
     }
 
     /** Soft nudge away from a point: dust drifts off the cursor, never explodes. */
     function burst(px: number, py: number) {
       const reach = 150
       for (const p of particles) {
+        if (p.windStart >= 0) continue
         const dx = p.x - px
         const dy = p.y - py
         const d = Math.hypot(dx, dy)
@@ -392,7 +544,7 @@ export default function LyricParticles({
       wake()
     }
 
-    function draw(fade: number) {
+    function draw(fade: number, playTime = getPlaybackTime()) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, width, height)
       ctx.fillStyle = '#ffffff'
@@ -406,7 +558,9 @@ export default function LyricParticles({
 
       const base = fade * 0.96
       for (const p of particles) {
-        ctx.globalAlpha = p.alpha * base
+        const alpha = p.alpha * base * windFade(p, playTime)
+        if (alpha <= 0.003) continue
+        ctx.globalAlpha = alpha
         ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size)
       }
       ctx.globalAlpha = 1
@@ -417,6 +571,7 @@ export default function LyricParticles({
       if (disposed || !isVisible) return
       const dt = Math.min(Math.max((now - last) / 1000, 0.001), 0.032)
       last = now
+      const playTime = getPlaybackTime()
 
       let moving = false
       let fade = 1
@@ -432,7 +587,7 @@ export default function LyricParticles({
           g.life += dt
           g.x += g.vx * dt
           g.y += g.vy * dt
-          const drag = Math.max(0, 1 - 2.4 * dt)
+          const drag = Math.max(0, 1 - g.drag * dt)
           g.vx *= drag
           g.vy *= drag
         }
@@ -443,7 +598,54 @@ export default function LyricParticles({
       // A fingertip hides the glyphs right under it, so touch pushes a wider ring.
       const radius = touch ? REPEL_RADIUS * 1.45 : REPEL_RADIUS
       const reachSq = radius * radius
+      const windLive = windEnabled && !reducedMotion.matches
+      let windPending = false
+
       for (const p of particles) {
+        if (p.windAt !== Infinity) {
+          // Seeking back before a glyph was finished lets its dust settle again.
+          if (p.windStart >= 0 && playTime < p.windAt - 0.05) {
+            p.windStart = -1
+            p.x = p.hx
+            p.y = p.hy
+            p.vx = 0
+            p.vy = 0
+          }
+          if (windLive) {
+            if (p.windStart < 0) {
+              // Only release dust that has settled on its glyph (or once the
+              // whole line has formed). Dust still flying in from the scatter
+              // cloud would otherwise peel off mid-air and look like a burst.
+              const settled =
+                Math.abs(p.x - p.hx) + Math.abs(p.y - p.hy) < 8 ||
+                now >= windReadyAt
+              if (playTime >= p.windAt && settled) {
+                // Characters held back while the line formed leave as a short
+                // stagger instead of all at once, so the opening word breathes
+                // away rather than popping. Each starts from where it rests.
+                const late = Math.max(0, playTime - p.windAt)
+                const jitter = late > 0.08 ? Math.random() * Math.min(0.4, late) : 0
+                p.windStart = playTime + jitter
+                p.windOx = p.x
+                p.windOy = p.y
+              } else {
+                windPending = true
+              }
+            }
+            if (p.windStart >= 0) {
+              const age = playTime - p.windStart
+              if (age >= 0 && age < p.windTtl) {
+                placeWind(p, age)
+                moving = true
+              } else if (age < 0) {
+                windPending = true
+              }
+              // Drifted dust stays out of the spring, hidden once fully faded.
+              continue
+            }
+          }
+        }
+
         let ax = (p.hx - p.x) * SPRING - p.vx * DAMPING
         let ay = (p.hy - p.y) * SPRING - p.vy * DAMPING
 
@@ -472,8 +674,8 @@ export default function LyricParticles({
         }
       }
 
-      draw(fade)
-      if (moving || hovering) raf = requestAnimationFrame(step)
+      draw(fade, playTime)
+      if (moving || hovering || windPending) raf = requestAnimationFrame(step)
     }
 
     function wake() {
@@ -503,6 +705,10 @@ export default function LyricParticles({
     }
 
     function sync(nextProps: SceneProps) {
+      const windChanged = nextProps.wind !== windEnabled
+      const endsChanged = nextProps.charEnds !== liveCharEnds
+      windEnabled = nextProps.wind
+      liveCharEnds = nextProps.charEnds
       const nextVisible = nextProps.visible && !!nextProps.current
       if (!nextVisible) {
         fontToken += 1
@@ -572,6 +778,26 @@ export default function LyricParticles({
         } else {
           makeGhosts()
           rebuildPoints(true)
+        }
+      }
+
+      if (!appeared && !changed) {
+        if (endsChanged) {
+          rebuildPoints(false)
+        } else if (windChanged) {
+          if (!windEnabled) {
+            // Wind turned off: settle any dust already in flight back onto its glyph.
+            for (const p of particles) {
+              if (p.windStart >= 0) {
+                p.windStart = -1
+                p.x = p.hx
+                p.y = p.hy
+                p.vx = 0
+                p.vy = 0
+              }
+            }
+          }
+          wake()
         }
       }
 
@@ -694,8 +920,8 @@ export default function LyricParticles({
   }, [])
 
   useEffect(() => {
-    syncRef.current({ current, prev, next, visible, leaving })
-  }, [current, prev, next, visible, leaving])
+    syncRef.current({ current, prev, next, charEnds, wind, visible, leaving })
+  }, [current, prev, next, charEnds, wind, visible, leaving])
 
   return <canvas ref={canvasRef} aria-hidden="true" />
 }
