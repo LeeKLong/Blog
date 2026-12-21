@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 import APlayer from 'aplayer';
 import 'aplayer/dist/APlayer.min.css';
 import '../styles/aplayer.css';
+import { jsonp } from '../utils/jsonp';
+import { updateNowPlaying } from '../utils/nowPlaying';
 
 /**
  * 音乐播放器（QQ 音乐歌单）
@@ -54,45 +56,6 @@ function songmidOf(url?: string): string {
   if (!url) return '';
   const m = url.match(/[?&]id=([^&]+)/);
   return m ? m[1] : '';
-}
-
-let jsonpSeq = 0;
-
-/** JSONP —— u.y.qq.com 没有 CORS 头，但支持 format=jsonp，绕开跨域 */
-function jsonp<T>(url: string, timeout = 8000): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const cb = `__qqvkey_${Date.now()}_${jsonpSeq++}`;
-    const script = document.createElement('script');
-    script.async = true;
-
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      try {
-        delete (window as unknown as Record<string, unknown>)[cb];
-      } catch {
-        /* noop */
-      }
-      script.remove();
-    };
-
-    const timer = window.setTimeout(() => {
-      cleanup();
-      reject(new Error('vkey jsonp timeout'));
-    }, timeout);
-
-    (window as unknown as Record<string, unknown>)[cb] = (data: T) => {
-      cleanup();
-      resolve(data);
-    };
-
-    script.onerror = () => {
-      cleanup();
-      reject(new Error('vkey jsonp error'));
-    };
-
-    script.src = `${url}${url.includes('?') ? '&' : '?'}format=jsonp&callback=${cb}`;
-    document.head.appendChild(script);
-  });
 }
 
 /** 一批 songmid → { songmid: 可播放地址 } */
@@ -156,14 +119,16 @@ function toast(message: string) {
     'bottom:120px',
     'transform:translateX(-50%)',
     'padding:10px 18px',
-    'border-radius:10px',
-    'background:rgba(20,20,20,.9)',
-    'color:#e5fe00',
+    'border-radius:999px',
+    'background:rgba(11,24,35,.55)',
+    '-webkit-backdrop-filter:blur(18px)',
+    'backdrop-filter:blur(18px)',
+    'border:1px solid rgba(255,255,255,.28)',
+    'color:#fff',
     'font-size:13px',
-    'font-family:"Space Grotesk",system-ui,sans-serif',
     'z-index:100000',
     'pointer-events:none',
-    'box-shadow:0 6px 24px rgba(0,0,0,.35)',
+    'box-shadow:0 12px 36px rgba(2,10,22,.35)',
     'opacity:0',
     'transition:opacity .2s ease',
   ].join(';');
@@ -232,7 +197,7 @@ export default function MusicPlayer() {
         container: containerRef.current,
         fixed: true,
         mini: true,
-        theme: '#e5fe00',
+        theme: '#ffffff',
         autoplay: false,
         loop: 'all',
         order: 'list',
@@ -244,6 +209,36 @@ export default function MusicPlayer() {
         audio: audios,
       });
       aplayerInstance.current = player;
+
+      // 将当前曲目与播放进度同步给歌词等订阅者
+      // 注意：APlayer 的 listswitch 事件在更新 list.index 之前触发，所以优先用事件里的下标
+      const publishTrack = (indexOverride?: number) => {
+        const index = typeof indexOverride === 'number' ? indexOverride : player.list?.index ?? 0;
+        const track = audios[index];
+        const playable = !!track?.url;
+        updateNowPlaying({
+          active: playable,
+          mid: playable ? track.mid ?? '' : '',
+          title: playable ? track.name : '',
+          artist: playable ? track.artist : '',
+        });
+      };
+      const publishTime = () => {
+        const audio = player.audio as HTMLAudioElement | undefined;
+        updateNowPlaying({
+          time: audio?.currentTime ?? 0,
+          playing: audio ? !audio.paused : false,
+        });
+      };
+      player.on?.('listswitch', (data?: { index?: number }) => {
+        publishTrack(data?.index);
+        // 事件先于音频换源触发，此时 currentTime 还是上一首的，先归零
+        updateNowPlaying({ time: 0, playing: false });
+      });
+      player.on?.('play', publishTime);
+      player.on?.('pause', publishTime);
+      player.audio?.addEventListener('timeupdate', publishTime);
+      publishTrack();
 
       // 可播放的曲目下标（会员曲不在其中）
       const playableIndices = audios.reduce<number[]>((acc, audio, index) => {
@@ -337,6 +332,7 @@ export default function MusicPlayer() {
       // 从第一首可播的开始，并尝试自动播放
       const startIndex = playableIndices.length ? playableIndices[0] : 0;
       originalSwitch(startIndex);
+      publishTrack();
       player.play();
 
       // 浏览器拦自动播放时，等用户第一次交互再接着播
@@ -432,6 +428,7 @@ export default function MusicPlayer() {
         aplayerInstance.current.destroy();
         aplayerInstance.current = null;
       }
+      updateNowPlaying({ active: false, mid: '', title: '', artist: '', time: 0, playing: false });
     };
   }, []);
 
