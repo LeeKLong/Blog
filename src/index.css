@@ -9,6 +9,9 @@ body,
 body {
   margin: 0;
   overflow: hidden;
+  overscroll-behavior: none;
+  /* Swipes drive the particle dust instead of panning / pulling to refresh. */
+  touch-action: none;
   background: #0b1823;
   color: #f6f6fb;
   font-family: Inter, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;

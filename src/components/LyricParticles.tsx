@@ -3,7 +3,9 @@ import { useEffect, useRef } from 'react'
 const FONT_STACK =
   '"Cormorant Garamond", "ZCOOL XiaoWei", "Songti SC", "STSong", "SimSun", serif'
 const FONT_WEIGHT = 500
-const MAX_PARTICLES = 8000
+const MAX_PARTICLES = 9000
+/** Phones get a denser dust field so thin glyph strokes stay legible. */
+const MAX_PARTICLES_NARROW = 12000
 
 // Particle physics, in CSS pixels and seconds.
 const SPRING = 40
@@ -155,18 +157,22 @@ export default function LyricParticles({
     let fadeStart = 0
     let fadeDuration = 0
     let resizeTimer: number | undefined
-    let touchTimer: number | undefined
     let fontToken = 0
     let off: HTMLCanvasElement | null = null
     let offCtx: CanvasRenderingContext2D | null = null
+    /** Active finger while dragging across the lyric; null when no touch is down. */
+    let touchId: number | null = null
 
-    const pointer = { x: -9999, y: -9999, hovering: false }
+    const pointer = { x: -9999, y: -9999, hovering: false, touch: false }
 
     function metrics() {
+      const narrow = width < 640
       const short = height <= 640
-      const curSize = short
-        ? clamp(width * 0.038, 24, 52)
-        : clamp(width * 0.05, 32, 82)
+      const curSize = narrow
+        ? clamp(width * 0.092, 28, 46)
+        : short
+          ? clamp(width * 0.038, 24, 52)
+          : clamp(width * 0.05, 32, 82)
       const secSize = short
         ? clamp(width * 0.015, 14, 20)
         : clamp(width * 0.019, 17, 28)
@@ -257,11 +263,11 @@ export default function LyricParticles({
       for (let y = 0; y < ch; y += step) {
         for (let x = 0; x < cw; x += step) {
           const a = data[(y * cw + x) * 4 + 3]
-          if (a > 80) {
+          if (a > 64) {
             points.push({
               x: (x + 0.5) / dpr,
               y: layout.y0 + (y + 0.5) / dpr,
-              alpha: a / 255,
+              alpha: Math.min(1, (a / 255) ** 0.72),
             })
           }
         }
@@ -270,7 +276,8 @@ export default function LyricParticles({
     }
 
     function rebuildPoints(assemble: boolean) {
-      dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const narrow = width < 640
+      dpr = Math.min(window.devicePixelRatio || 1, narrow ? 3 : 2)
       canvas.width = Math.max(1, Math.round(width * dpr))
       canvas.height = Math.max(1, Math.round(height * dpr))
 
@@ -286,9 +293,11 @@ export default function LyricParticles({
         return
       }
 
-      let step = Math.max(2, Math.round(2.1 * dpr))
+      // Sample spacing in CSS pixels: phones pack the dust tighter.
+      const maxParticles = narrow ? MAX_PARTICLES_NARROW : MAX_PARTICLES
+      let step = Math.max(1, Math.round((narrow ? 1.35 : 2.1) * dpr))
       let points = samplePoints(step, layout) ?? []
-      while (points.length > MAX_PARTICLES && step < 24) {
+      while (points.length > maxParticles && step < 24) {
         step += 1
         points = samplePoints(step, layout) ?? []
       }
@@ -324,7 +333,7 @@ export default function LyricParticles({
           y: p.y + oy,
           vx: 0,
           vy: 0,
-          size: 0.8 + Math.random() * 0.9 + p.alpha * 0.45,
+          size: 0.78 + Math.random() * 0.8 + p.alpha * 0.45,
           alpha: p.alpha,
         }
       })
@@ -430,8 +439,10 @@ export default function LyricParticles({
         ghosts = ghosts.filter((g) => g.life < g.ttl)
       }
 
-      const { hovering, x: px, y: py } = pointer
-      const reachSq = REPEL_RADIUS * REPEL_RADIUS
+      const { hovering, x: px, y: py, touch } = pointer
+      // A fingertip hides the glyphs right under it, so touch pushes a wider ring.
+      const radius = touch ? REPEL_RADIUS * 1.45 : REPEL_RADIUS
+      const reachSq = radius * radius
       for (const p of particles) {
         let ax = (p.hx - p.x) * SPRING - p.vx * DAMPING
         let ay = (p.hy - p.y) * SPRING - p.vy * DAMPING
@@ -442,7 +453,7 @@ export default function LyricParticles({
           const d2 = dx * dx + dy * dy
           if (d2 < reachSq) {
             const d = Math.sqrt(d2) || 1
-            const f = 1 - d / REPEL_RADIUS
+            const f = 1 - d / radius
             const force = f * f * REPEL_FORCE
             ax += (dx / d) * force
             ay += (dy / d) * force
@@ -518,6 +529,8 @@ export default function LyricParticles({
         if (!isLeaving) {
           isLeaving = true
           pointer.hovering = false
+          pointer.touch = false
+          touchId = null
           if (reducedMotion.matches) {
             particles = []
             ghosts = []
@@ -576,7 +589,18 @@ export default function LyricParticles({
     }
 
     function onPointerMove(e: PointerEvent) {
-      if (!isVisible || isLeaving || e.pointerType === 'touch') return
+      if (!isVisible || isLeaving) return
+      if (e.pointerType === 'touch') {
+        // Dragging a finger acts like moving the cursor: the dust parts along the path.
+        if (touchId !== e.pointerId) return
+        const wasHovering = pointer.hovering
+        pointer.x = e.clientX
+        pointer.y = e.clientY
+        pointer.hovering = insideText(pointer.x, pointer.y)
+        if (pointer.hovering && !wasHovering) burst(pointer.x, pointer.y)
+        if (pointer.hovering || wasHovering) wake()
+        return
+      }
       const wasHovering = pointer.hovering
       pointer.x = e.clientX
       pointer.y = e.clientY
@@ -593,25 +617,32 @@ export default function LyricParticles({
       pointer.x = x
       pointer.y = y
       if (e.pointerType === 'touch') {
+        touchId = e.pointerId
+        pointer.touch = true
         pointer.hovering = true
         burst(x, y)
-        window.clearTimeout(touchTimer)
-        touchTimer = window.setTimeout(() => {
-          pointer.hovering = false
-          wake()
-        }, 260)
       } else {
         burst(x, y)
       }
     }
 
+    function onPointerUp(e: PointerEvent) {
+      if (touchId === null || e.pointerId !== touchId) return
+      touchId = null
+      pointer.touch = false
+      pointer.hovering = false
+      wake()
+    }
+
     function onPointerLeave() {
-      if (!pointer.hovering) return
+      if (!pointer.hovering || pointer.touch) return
       pointer.hovering = false
       wake()
     }
 
     function onWindowBlur() {
+      touchId = null
+      pointer.touch = false
       if (!pointer.hovering) return
       pointer.hovering = false
       wake()
@@ -626,11 +657,12 @@ export default function LyricParticles({
         width = w
         height = h
         pointer.hovering = false
+        touchId = null
         if (isVisible) {
           ghosts = []
           rebuildPoints(false)
         } else {
-          dpr = Math.min(window.devicePixelRatio || 1, 2)
+          dpr = Math.min(window.devicePixelRatio || 1, width < 640 ? 3 : 2)
           canvas.width = Math.max(1, Math.round(width * dpr))
           canvas.height = Math.max(1, Math.round(height * dpr))
         }
@@ -640,6 +672,8 @@ export default function LyricParticles({
     syncRef.current = sync
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
     window.addEventListener('blur', onWindowBlur)
     document.documentElement.addEventListener('pointerleave', onPointerLeave)
     window.addEventListener('resize', onResize)
@@ -649,9 +683,10 @@ export default function LyricParticles({
       syncRef.current = () => {}
       cancelAnimationFrame(raf)
       window.clearTimeout(resizeTimer)
-      window.clearTimeout(touchTimer)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
       window.removeEventListener('blur', onWindowBlur)
       document.documentElement.removeEventListener('pointerleave', onPointerLeave)
       window.removeEventListener('resize', onResize)

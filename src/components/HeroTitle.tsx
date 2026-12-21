@@ -57,8 +57,10 @@ export default function HeroTitle() {
     let fadeStart = 0
     let fadeDuration = 0
     let resizeTimer: number | undefined
+    /** Active finger while dragging across the word mark. */
+    let touchId: number | null = null
 
-    const pointer = { x: -9999, y: -9999, hovering: false }
+    const pointer = { x: -9999, y: -9999, hovering: false, touch: false }
 
     /** Rasterise the word and return its opaque sample points. */
     function sampleText(font: string, fontSize: number, step: number): Point[] {
@@ -197,8 +199,10 @@ export default function HeroTitle() {
       last = now
 
       let moving = false
-      const { hovering, x: px, y: py } = pointer
-      const reachSq = REPEL_RADIUS * REPEL_RADIUS
+      const { hovering, x: px, y: py, touch } = pointer
+      // Wider ring under a finger, which hides the dust directly beneath it.
+      const radius = touch ? REPEL_RADIUS * 1.45 : REPEL_RADIUS
+      const reachSq = radius * radius
 
       for (const p of particles) {
         let ax = (p.hx - p.x) * SPRING - p.vx * DAMPING
@@ -210,7 +214,7 @@ export default function HeroTitle() {
           const d2 = dx * dx + dy * dy
           if (d2 < reachSq) {
             const d = Math.sqrt(d2) || 1
-            const f = 1 - d / REPEL_RADIUS
+            const f = 1 - d / radius
             const force = f * f * REPEL_FORCE
             ax += (dx / d) * force
             ay += (dy / d) * force
@@ -251,7 +255,17 @@ export default function HeroTitle() {
     }
 
     function onPointerMove(e: PointerEvent) {
-      if (e.pointerType === 'touch' || getStage() !== 'title') return
+      if (getStage() !== 'title') return
+      if (e.pointerType === 'touch') {
+        if (touchId !== e.pointerId) return
+        const wasHovering = pointer.hovering
+        pointer.x = e.clientX
+        pointer.y = e.clientY
+        pointer.hovering = insideText(pointer.x, pointer.y)
+        if (pointer.hovering && !wasHovering) burst(pointer.x, pointer.y)
+        if (pointer.hovering || wasHovering) wake()
+        return
+      }
       const wasHovering = pointer.hovering
       pointer.x = e.clientX
       pointer.y = e.clientY
@@ -268,25 +282,33 @@ export default function HeroTitle() {
       pointer.x = x
       pointer.y = y
       if (e.pointerType === 'touch') {
-        // No hover on touch: hold the repulsion briefly around the tap.
+        // No hover on touch: the finger drives the repulsion while it is down.
+        touchId = e.pointerId
+        pointer.touch = true
         pointer.hovering = true
         burst(x, y)
-        window.setTimeout(() => {
-          pointer.hovering = false
-          wake()
-        }, 260)
       } else {
         burst(x, y)
       }
     }
 
+    function onPointerUp(e: PointerEvent) {
+      if (touchId === null || e.pointerId !== touchId) return
+      touchId = null
+      pointer.touch = false
+      pointer.hovering = false
+      wake()
+    }
+
     function onPointerLeave() {
-      if (!pointer.hovering) return
+      if (!pointer.hovering || pointer.touch) return
       pointer.hovering = false
       wake()
     }
 
     function onWindowBlur() {
+      touchId = null
+      pointer.touch = false
       pointer.hovering = false
     }
 
@@ -299,6 +321,7 @@ export default function HeroTitle() {
         width = w
         height = h
         pointer.hovering = false
+        touchId = null
         buildParticles(false)
       }, 140)
     }
@@ -306,6 +329,8 @@ export default function HeroTitle() {
     buildParticles(true)
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
     window.addEventListener('blur', onWindowBlur)
     document.documentElement.addEventListener('pointerleave', onPointerLeave)
     window.addEventListener('resize', onResize)
@@ -318,6 +343,8 @@ export default function HeroTitle() {
       previousStage = currentStage
       if (currentStage === 'title') {
         pointer.hovering = false
+        pointer.touch = false
+        touchId = null
         buildParticles(!reducedMotion.matches)
       }
     })
@@ -336,6 +363,8 @@ export default function HeroTitle() {
       window.clearTimeout(resizeTimer)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
       window.removeEventListener('blur', onWindowBlur)
       document.documentElement.removeEventListener('pointerleave', onPointerLeave)
       window.removeEventListener('resize', onResize)
