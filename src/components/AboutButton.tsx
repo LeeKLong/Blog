@@ -1,16 +1,38 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { getAutoplay, setAutoplay, subscribeAutoplay } from '../utils/autoplay'
 import { getLyricWind, setLyricWind, subscribeLyricWind } from '../utils/lyricWind'
+import {
+  getLyricSize,
+  LYRIC_SIZE_MAX,
+  LYRIC_SIZE_MIN,
+  LYRIC_SIZE_STEP,
+  setLyricSize,
+  subscribeLyricSize,
+} from '../utils/lyricSize'
+import {
+  BG_THEMES,
+  getBgTheme,
+  setBgTheme,
+  subscribeBgTheme,
+} from '../utils/bgTheme'
+import Select from './Select'
 
 /** Top-right "about" button that reveals where the artwork and fonts come from. */
 export default function AboutButton() {
   const [open, setOpen] = useState(false)
   const [autoplay, setAutoplayLocal] = useState(getAutoplay)
   const [lyricWind, setLyricWindLocal] = useState(getLyricWind)
+  const [lyricSize, setLyricSizeLocal] = useState(getLyricSize)
+  const [bgTheme, setBgThemeLocal] = useState(getBgTheme)
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => subscribeAutoplay(() => setAutoplayLocal(getAutoplay())), [])
   useEffect(() => subscribeLyricWind(() => setLyricWindLocal(getLyricWind())), [])
+  useEffect(
+    () => subscribeLyricSize(() => setLyricSizeLocal(getLyricSize())),
+    [],
+  )
+  useEffect(() => subscribeBgTheme(() => setBgThemeLocal(getBgTheme())), [])
 
   useEffect(() => {
     if (!open) return
@@ -73,8 +95,47 @@ export default function AboutButton() {
               <span className="about-toggle-knob" aria-hidden="true" />
             </button>
           </div>
+          <div className="about-option about-slider-row">
+            <div className="about-slider-head">
+              <span id="lyric-size-label">歌词大小</span>
+              <span className="about-slider-readout" aria-hidden="true">
+                {lyricSize}%
+              </span>
+            </div>
+            <div
+              className="about-slider-wrap"
+              style={{ '--fill': (lyricSize - LYRIC_SIZE_MIN) / (LYRIC_SIZE_MAX - LYRIC_SIZE_MIN) } as CSSProperties}
+            >
+              <div className="about-slider-rail" aria-hidden="true">
+                <div className="about-slider-fill" />
+              </div>
+              <input
+                type="range"
+                className="about-slider"
+                aria-labelledby="lyric-size-label"
+                aria-valuetext={`${lyricSize}%`}
+                title="拖动调整歌词大小"
+                min={LYRIC_SIZE_MIN}
+                max={LYRIC_SIZE_MAX}
+                step={LYRIC_SIZE_STEP}
+                value={lyricSize}
+                onChange={(e) => setLyricSize(Number(e.target.value))}
+              />
+            </div>
+          </div>
+          {/* theme select */}
+          <div className="about-option about-select-row">
+            <span id="bg-theme-label">背景主题</span>
+            <Select
+              labelledBy="bg-theme-label"
+              value={bgTheme}
+              options={BG_THEMES}
+              onChange={setBgTheme}
+              title="切换背景主题"
+            />
+          </div>
           <p className="about-text">
-            背景是 WebGL 实时渲染的 Chrome 液态金属渐变，场景来自{' '}
+            背景是 WebGL 实时渲染的渐变场景（共 7 种主题），来自{' '}
             <a
               className="about-link"
               href="https://gradientshub.com/gradient-generator/"

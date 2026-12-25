@@ -5,6 +5,7 @@ import {
   type LyricLine,
 } from '../utils/lyrics'
 import { getLyricWind, subscribeLyricWind } from '../utils/lyricWind'
+import { getLyricSize, subscribeLyricSize } from '../utils/lyricSize'
 import { getNowPlaying, subscribeNowPlaying } from '../utils/nowPlaying'
 import { setStage } from '../utils/stage'
 import LyricParticles from './LyricParticles'
@@ -44,6 +45,7 @@ export default function Lyrics() {
     getNowPlaying,
   )
   const windEnabled = useSyncExternalStore(subscribeLyricWind, getLyricWind)
+  const sizePercent = useSyncExternalStore(subscribeLyricSize, getLyricSize)
   const [rawLines, setRawLines] = useState<LyricLine[] | null>(null)
 
   useEffect(() => {
@@ -169,6 +171,7 @@ export default function Lyrics() {
         next={next?.text ?? null}
         charEnds={charEnds}
         wind={windEnabled}
+        size={sizePercent / 100}
         visible={lyricVisible}
         leaving={phase === 'leaving'}
       />

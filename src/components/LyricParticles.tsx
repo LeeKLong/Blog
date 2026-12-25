@@ -1,18 +1,33 @@
 import { useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { getPlaybackTime } from '../utils/nowPlaying'
 
 const FONT_STACK =
   '"Cormorant Garamond", "ZCOOL XiaoWei", "Songti SC", "STSong", "SimSun", serif'
 const FONT_WEIGHT = 500
-const MAX_PARTICLES = 9000
+const MAX_PARTICLES = 18000
 /** Phones get a denser dust field so thin glyph strokes stay legible. */
-const MAX_PARTICLES_NARROW = 12000
+const MAX_PARTICLES_NARROW = 22000
+/** Coverage below this is dropped: low enough to keep antialiased hairlines. */
+const ALPHA_FLOOR = 40
+/** Backing-store ceiling, so a huge window on a dense display cannot stall a frame. */
+const MAX_BACKING_PIXELS = 18_000_000
+/** `?debug=lyric` shows dpr / lattice pitch / particle count in the corner. */
+const DEBUG = /[?&]debug=lyric\b/.test(window.location.search)
 
 // Particle physics, in CSS pixels and seconds.
 const SPRING = 40
 const DAMPING = 9.4
 const REPEL_RADIUS = 72
 const REPEL_FORCE = 1600
+
+/** A full-height CJK glyph: the reference for how tall a line should look. */
+const REF_GLYPH = '国'
+/** Side margin to the device edge, as a share of the viewport. */
+const SIDE_MARGIN = 0.075
+/** The lyric block keeps clear of the top / bottom of the screen. */
+const TOP_MARGIN = 0.1
+const BOTTOM_MARGIN = 0.16
 
 interface SceneProps {
   current: string | null
@@ -22,6 +37,8 @@ interface SceneProps {
   charEnds: number[] | null
   /** Once a character is sung, let its dust drift off in the breeze. */
   wind: boolean
+  /** Size multiplier on the fitted size (1 = as fitted for this device). */
+  size: number
   visible: boolean
   /** Paused: the line lets go of its dust and disperses. */
   leaving: boolean
@@ -31,8 +48,18 @@ interface Point {
   x: number
   y: number
   alpha: number
+  /** Edge length of the grain drawn for this sample, in CSS pixels. */
+  size: number
   /** Playback second at which this pixel's character is sung; Infinity = never drifts. */
   windAt: number
+}
+
+/** The glyphs rasterised once at device resolution, ready to be sampled. */
+interface Raster {
+  data: Uint8ClampedArray
+  cw: number
+  ch: number
+  boxes: CharBox[]
 }
 
 interface Particle {
@@ -44,6 +71,8 @@ interface Particle {
   vx: number
   vy: number
   size: number
+  /** Edge length of the grain in device pixels, fixed at build time. */
+  sDev: number
   alpha: number
   windAt: number
   /** Playback second when the drift began; -1 while still attached to the glyph. */
@@ -82,6 +111,8 @@ interface Ghost {
 interface Layout {
   curFont: string
   secFont: string
+  curSize: number
+  secSize: number
   curLines: string[]
   prevLines: string[]
   nextLines: string[]
@@ -139,6 +170,35 @@ function wrapText(
   return lines
 }
 
+/**
+ * Wrap into at most `maxLines` lines of roughly equal width: the narrowest
+ * box that still fits, found by bisection (a narrower box can only add
+ * lines). Returns null when even the full box needs more than `maxLines`,
+ * which means the caller has to shrink the font.
+ */
+function wrapBalanced(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  font: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] | null {
+  ctx.font = font
+  if (!text.trim()) return []
+  const full = ctx.measureText(text).width
+  if (full <= maxWidth) return [text.trimEnd()]
+  if (wrapText(ctx, text, font, maxWidth).length > maxLines) return null
+
+  let lo = full / (maxLines + 1)
+  let hi = maxWidth
+  for (let i = 0; i < 9; i++) {
+    const mid = (lo + hi) / 2
+    if (wrapText(ctx, text, font, mid).length <= maxLines) hi = mid
+    else lo = mid
+  }
+  return wrapText(ctx, text, font, hi)
+}
+
 /** Remaining brightness of a particle that is drifting away in the wind. */
 function windFade(p: Particle, playTime: number): number {
   if (p.windStart < 0) return 1
@@ -175,10 +235,12 @@ export default function LyricParticles({
   next,
   charEnds,
   wind,
+  size,
   visible,
   leaving,
 }: SceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const debugRef = useRef<HTMLDivElement>(null)
   const syncRef = useRef<(props: SceneProps) => void>(() => {})
 
   useEffect(() => {
@@ -200,6 +262,10 @@ export default function LyricParticles({
     let isLeaving = false
     /** Wind option live state and the current line's per-character end times. */
     let windEnabled = false
+    /** Size multiplier from the slider in the about panel. */
+    let sizeScale = 1
+    /** Hidden probe used to read the safe-area insets. */
+    let insetEl: HTMLDivElement | null = null
     let liveCharEnds: number[] | null = null
     let scene: { current: string | null; prev: string | null; next: string | null } = {
       current: null,
@@ -215,6 +281,7 @@ export default function LyricParticles({
     /** Timestamp after which newly scattered dust has settled enough for release. */
     let windReadyAt = 0
     let resizeTimer: number | undefined
+    let dprQuery: MediaQueryList | null = null
     let fontToken = 0
     let off: HTMLCanvasElement | null = null
     let offCtx: CanvasRenderingContext2D | null = null
@@ -222,44 +289,179 @@ export default function LyricParticles({
     let touchId: number | null = null
 
     const pointer = { x: -9999, y: -9999, hovering: false, touch: false }
+    /** Lattice pitch actually used for the last build, for the debug overlay. */
+    let pitchInfo = { cur: 0, sec: 0 }
+    /** Font sizes / line count of the last build, for the debug overlay. */
+    let sizeInfo = { cur: 0, sec: 0, lines: 0 }
+
+    /** Round a CSS length onto the device pixel grid so glyphs rasterise sharp. */
+    function snap(value: number) {
+      return Math.round(value * dpr) / dpr
+    }
+
+    /**
+     * Backing-store scale. Capped at 3, and additionally held under a pixel
+     * budget so a huge window on a dense display cannot stall a frame.
+     */
+    function pickDpr(w = width, h = height) {
+      const raw = window.devicePixelRatio || 1
+      const area = Math.max(1, w * h)
+      let next = Math.min(raw, 3)
+      if (area * next * next > MAX_BACKING_PIXELS) {
+        next = Math.max(1, Math.sqrt(MAX_BACKING_PIXELS / area))
+      }
+      return next
+    }
 
     function metrics() {
       const narrow = width < 640
       const short = height <= 640
-      const curSize = narrow
-        ? clamp(width * 0.092, 28, 46)
-        : short
-          ? clamp(width * 0.038, 24, 52)
-          : clamp(width * 0.05, 32, 82)
-      const secSize = short
-        ? clamp(width * 0.015, 14, 20)
-        : clamp(width * 0.019, 17, 28)
+      const curSize = snap(
+        narrow
+          ? clamp(width * 0.092, 28, 46)
+          : short
+            ? clamp(width * 0.038, 24, 52)
+            : clamp(width * 0.05, 32, 82),
+      )
+      const secSize = snap(
+        short ? clamp(width * 0.015, 14, 20) : clamp(width * 0.019, 17, 28),
+      )
       const gap = short ? Math.max(8, height * 0.02) : clamp(height * 0.016, 10, 22)
       return { curSize, secSize, gap }
+    }
+
+    /** Safe-area insets (notch, rounded corners, home indicator) in CSS px. */
+    function readInsets() {
+      if (!insetEl) {
+        insetEl = document.createElement('div')
+        insetEl.setAttribute('aria-hidden', 'true')
+        insetEl.style.cssText =
+          'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
+          'padding:env(safe-area-inset-top) env(safe-area-inset-right) ' +
+          'env(safe-area-inset-bottom) env(safe-area-inset-left)'
+        document.body.appendChild(insetEl)
+      }
+      const style = window.getComputedStyle(insetEl)
+      const px = (value: string) => Number.parseFloat(value) || 0
+      return {
+        top: px(style.paddingTop),
+        right: px(style.paddingRight),
+        bottom: px(style.paddingBottom),
+        left: px(style.paddingLeft),
+      }
+    }
+
+    /**
+     * The size at which this line reads the same on every device, scaled by
+     * the slider's preference. Two corrections on top of the viewport-derived
+     * base size:
+     *
+     * - optical — Latin glyphs sit lower in the em box than CJK ones (and a
+     *   line without ascenders lower still), so the same px size looks
+     *   smaller. Measure the line's real ink height against a full-height
+     *   reference glyph and scale the difference away.
+     * - fit — a long line shrinks until it wraps into at most `maxLines`
+     *   lines inside the margins, instead of spilling past them.
+     */
+    function fitSize(
+      ctx: CanvasRenderingContext2D,
+      text: string,
+      baseSize: number,
+      scale: number,
+      maxWidth: number,
+      maxLines: number,
+    ) {
+      const font = (size: number) => `${FONT_WEIGHT} ${size}px ${FONT_STACK}`
+      const ink = (sample: string, size: number) => {
+        ctx.font = font(size)
+        const m = ctx.measureText(sample)
+        return (m.actualBoundingBoxAscent || 0) + (m.actualBoundingBoxDescent || 0)
+      }
+      const ref = ink(REF_GLYPH, 100)
+      const own = ink(text, 100)
+      // No metrics support, or the line is already as tall as the reference.
+      const optical = ref > 0 && own > 0 ? clamp(ref / own, 0.9, 1.32) : 1
+      const target = Math.max(12, baseSize * optical * scale)
+      const floor = Math.max(12, target * 0.58)
+      let size = snap(target)
+      for (let i = 0; i < 14; i++) {
+        if (wrapBalanced(ctx, text, font(size), maxWidth, maxLines)) return size
+        if (size <= floor) return size
+        size = snap(Math.max(floor, size * 0.93))
+      }
+      return size
     }
 
     function computeLayout(): Layout | null {
       const probe = document.createElement('canvas').getContext('2d')
       if (!probe) return null
-      const { curSize, secSize, gap } = metrics()
-      const curFont = `${FONT_WEIGHT} ${curSize}px ${FONT_STACK}`
-      const secFont = `${FONT_WEIGHT} ${secSize}px ${FONT_STACK}`
-      const curMax = Math.min(width * 0.9, 1220)
-      const secMax = Math.min(width * 0.88, 980)
+      const base = metrics()
+      const inset = readInsets()
+      const scale = sizeScale
 
-      const curLines = wrapText(probe, scene.current ?? '', curFont, curMax)
-      const prevLines = wrapText(probe, scene.prev ?? '', secFont, secMax)
-      const nextLines = wrapText(probe, scene.next ?? '', secFont, secMax)
+      // Margins are measured from the device edges, inward past any notch.
+      const side = clamp(width * SIDE_MARGIN, 18, 150)
+      const curMax = Math.max(160, width - side * 2 - inset.left - inset.right)
+      const secMax = curMax
+      const bandTop = Math.max(inset.top, height * TOP_MARGIN)
+      const bandBottom = height - Math.max(inset.bottom, height * BOTTOM_MARGIN)
+      const gap = base.gap
 
-      const curLineH = curSize * 1.24
-      const secLineH = secSize * 1.45
+      let curSize = base.curSize
+      let secSize = base.secSize
+      const text = scene.current ?? ''
+      if (text.trim()) curSize = fitSize(probe, text, base.curSize, scale, curMax, 2)
+      // Previous and next share one size, so fit the longer of the two.
+      const sideText =
+        (scene.prev ?? '').length >= (scene.next ?? '').length
+          ? (scene.prev ?? '')
+          : (scene.next ?? '')
+      if (sideText.trim()) {
+        secSize = fitSize(probe, sideText, base.secSize, scale, secMax, 2)
+      }
+
+      const measure = (
+        sample: string,
+        font: string,
+        max: number,
+        lines: number,
+      ) => {
+        const wrapped = wrapBalanced(probe, sample, font, max, lines)
+        return wrapped ?? wrapText(probe, sample, font, max)
+      }
+
+      let curFont = `${FONT_WEIGHT} ${curSize}px ${FONT_STACK}`
+      let secFont = `${FONT_WEIGHT} ${secSize}px ${FONT_STACK}`
+      let curLines = measure(text, curFont, curMax, 2)
+      let prevLines = measure(scene.prev ?? '', secFont, secMax, 2)
+      let nextLines = measure(scene.next ?? '', secFont, secMax, 2)
+
+      // The whole block has to fit between the top and bottom margins. Shrink
+      // both sizes together until it does.
+      const availH = Math.max(80, bandBottom - bandTop)
+      for (let i = 0; i < 10; i++) {
+        const blockH =
+          curLines.length * curSize * 1.24 +
+          (prevLines.length + nextLines.length) * (secSize * 1.45 + gap)
+        if (blockH <= availH || curSize <= 14) break
+        curSize = snap(Math.max(14, curSize * 0.94))
+        secSize = snap(Math.max(11, secSize * 0.96))
+        curFont = `${FONT_WEIGHT} ${curSize}px ${FONT_STACK}`
+        secFont = `${FONT_WEIGHT} ${secSize}px ${FONT_STACK}`
+        curLines = measure(text, curFont, curMax, 2)
+        prevLines = measure(scene.prev ?? '', secFont, secMax, 2)
+        nextLines = measure(scene.next ?? '', secFont, secMax, 2)
+      }
+
+      const curLineH = snap(curSize * 1.24)
+      const secLineH = snap(secSize * 1.45)
       const curH = curLines.length * curLineH
       const prevH = prevLines.length * secLineH
       const nextH = nextLines.length * secLineH
 
-      const curTop = height / 2 - curH / 2
-      const prevTop = prevLines.length ? curTop - gap - prevH : curTop
-      const nextTop = nextLines.length ? curTop + curH + gap : curTop + curH
+      const curTop = snap((bandTop + bandBottom) / 2 - curH / 2)
+      const prevTop = prevLines.length ? snap(curTop - gap - prevH) : curTop
+      const nextTop = nextLines.length ? snap(curTop + curH + gap) : curTop + curH
 
       const pad = Math.ceil(curSize * 0.4)
       const y0 = Math.max(0, Math.floor(Math.min(prevTop, curTop) - pad))
@@ -271,6 +473,8 @@ export default function LyricParticles({
       return {
         curFont,
         secFont,
+        curSize,
+        secSize,
         curLines,
         prevLines,
         nextLines,
@@ -284,7 +488,8 @@ export default function LyricParticles({
       }
     }
 
-    function samplePoints(step: number, layout: Layout): Point[] | null {
+    /** Draw the three lines at device resolution and read the coverage back. */
+    function rasterize(layout: Layout): Raster | null {
       const cw = Math.max(1, Math.ceil(width * dpr))
       const ch = Math.max(1, Math.ceil((layout.y1 - layout.y0) * dpr))
       if (!off) off = document.createElement('canvas')
@@ -301,19 +506,21 @@ export default function LyricParticles({
       o.textAlign = 'center'
       o.textBaseline = 'middle'
 
+      const cx = snap(width / 2)
+
       o.font = layout.curFont
       o.fillStyle = '#ffffff'
       layout.curLines.forEach((line, i) => {
-        o.fillText(line, width / 2, layout.curTop + (i + 0.5) * layout.curLineH)
+        o.fillText(line, cx, snap(layout.curTop + (i + 0.5) * layout.curLineH))
       })
 
       o.font = layout.secFont
       o.fillStyle = 'rgba(255, 255, 255, 0.56)'
       layout.prevLines.forEach((line, i) => {
-        o.fillText(line, width / 2, layout.prevTop + (i + 0.5) * layout.secLineH)
+        o.fillText(line, cx, snap(layout.prevTop + (i + 0.5) * layout.secLineH))
       })
       layout.nextLines.forEach((line, i) => {
-        o.fillText(line, width / 2, layout.nextTop + (i + 0.5) * layout.secLineH)
+        o.fillText(line, cx, snap(layout.nextTop + (i + 0.5) * layout.secLineH))
       })
 
       const data = o.getImageData(0, 0, cw, ch).data
@@ -327,8 +534,8 @@ export default function LyricParticles({
         let k = 0
         layout.curLines.forEach((line, lineIndex) => {
           const chars = Array.from(line)
-          const xStart = width / 2 - o.measureText(line).width / 2
-          const cy = layout.curTop + (lineIndex + 0.5) * layout.curLineH
+          const xStart = cx - o.measureText(line).width / 2
+          const cy = snap(layout.curTop + (lineIndex + 0.5) * layout.curLineH)
           let prevW = 0
           for (let i = 0; i < chars.length; i++) {
             const nextW = o.measureText(chars.slice(0, i + 1).join('')).width
@@ -350,36 +557,58 @@ export default function LyricParticles({
         })
       }
 
-      const points: Point[] = []
+      return { data, cw, ch, boxes }
+    }
+
+    /**
+     * Walk the raster on a lattice of `stepCur` / `stepSec` device pixels
+     * (fractional, accumulated — so 125% and 175% scaling get the same density
+     * as 100% instead of being rounded to a coarser grid). The active line gets
+     * its own pitch; the dim lines above and below a slightly finer one, since
+     * their strokes are thinner. Every grain is sized to close the lattice, so
+     * the glyph reads as a solid shape rather than a field of dots.
+     */
+    function scan(
+      raster: Raster,
+      layout: Layout,
+      stepCur: number,
+      stepSec: number,
+    ): Point[] {
+      const { data, cw, ch, boxes } = raster
       const curTop = layout.curTop
       const curBottom = layout.curTop + layout.curLines.length * layout.curLineH
-      for (let y = 0; y < ch; y += step) {
-        for (let x = 0; x < cw; x += step) {
+      const points: Point[] = []
+
+      let yAcc = 0
+      while (yAcc < ch) {
+        const y = Math.floor(yAcc)
+        const py = layout.y0 + (y + 0.5) / dpr
+        const inCur = py >= curTop && py <= curBottom
+        const step = Math.max(1, inCur ? stepCur : stepSec)
+        const sizeCss = step / dpr
+        yAcc += step
+
+        for (let xAcc = 0; xAcc < cw; xAcc += step) {
+          const x = Math.floor(xAcc)
           const a = data[(y * cw + x) * 4 + 3]
-          if (a > 64) {
-            const px = (x + 0.5) / dpr
-            const py = layout.y0 + (y + 0.5) / dpr
-            let windAt = Infinity
-            if (boxes.length && py >= curTop && py <= curBottom) {
-              for (const box of boxes) {
-                if (
-                  px >= box.x0 &&
-                  px <= box.x1 &&
-                  py >= box.y0 &&
-                  py <= box.y1
-                ) {
-                  windAt = box.windAt
-                  break
-                }
+          if (a <= ALPHA_FLOOR) continue
+          const px = (x + 0.5) / dpr
+          let windAt = Infinity
+          if (boxes.length && inCur) {
+            for (const box of boxes) {
+              if (px >= box.x0 && px <= box.x1 && py >= box.y0 && py <= box.y1) {
+                windAt = box.windAt
+                break
               }
             }
-            points.push({
-              x: px,
-              y: py,
-              alpha: Math.min(1, (a / 255) ** 0.72),
-              windAt,
-            })
           }
+          points.push({
+            x: px,
+            y: py,
+            alpha: Math.min(1, (a / 255) ** 0.72),
+            size: sizeCss * (1.02 + Math.random() * 0.22),
+            windAt,
+          })
         }
       }
       return points
@@ -387,7 +616,7 @@ export default function LyricParticles({
 
     function rebuildPoints(assemble: boolean) {
       const narrow = width < 640
-      dpr = Math.min(window.devicePixelRatio || 1, narrow ? 3 : 2)
+      dpr = pickDpr()
       canvas.width = Math.max(1, Math.round(width * dpr))
       canvas.height = Math.max(1, Math.round(height * dpr))
 
@@ -395,22 +624,51 @@ export default function LyricParticles({
       const hasText =
         layout &&
         (layout.curLines.length || layout.prevLines.length || layout.nextLines.length)
-      if (!layout || !hasText) {
+      const raster = layout && hasText ? rasterize(layout) : null
+      if (!layout || !hasText || !raster) {
         particles = []
         ghosts = []
         bounds = { left: width / 2, right: width / 2, top: height / 2, bottom: height / 2 }
+        pitchInfo = { cur: 0, sec: 0 }
+        sizeInfo = { cur: 0, sec: 0, lines: 0 }
+        report()
         draw(1)
         return
       }
-
-      // Sample spacing in CSS pixels: phones pack the dust tighter.
-      const maxParticles = narrow ? MAX_PARTICLES_NARROW : MAX_PARTICLES
-      let step = Math.max(1, Math.round((narrow ? 1.35 : 2.1) * dpr))
-      let points = samplePoints(step, layout) ?? []
-      while (points.length > maxParticles && step < 24) {
-        step += 1
-        points = samplePoints(step, layout) ?? []
+      sizeInfo = {
+        cur: layout.curSize,
+        sec: layout.secSize,
+        lines: layout.curLines.length,
       }
+
+      // Lattice pitch in device pixels, derived from the glyph size in CSS
+      // pixels so the density no longer depends on how the display is scaled.
+      // Never coarser than 3 device px, and never so coarse that a stroke of
+      // the active line loses its shape (hard floor: 12 grains per em).
+      const maxParticles = narrow ? MAX_PARTICLES_NARROW : MAX_PARTICLES
+      const curCeil = Math.max(1, (layout.curSize * dpr) / 12)
+      const secCeil = Math.max(1, (layout.secSize * dpr) / 8)
+      let stepCur = clamp(
+        Math.min(clamp(layout.curSize / 40, 1, 1.6), 3 / dpr) * dpr,
+        1,
+        curCeil,
+      )
+      let stepSec = clamp(
+        Math.min(clamp(layout.secSize / 16, 1, 1.45), 2.5 / dpr) * dpr,
+        1,
+        secCeil,
+      )
+
+      let points = scan(raster, layout, stepCur, stepSec)
+      // Over budget: thin out the supporting lines first, the active line only
+      // as a last resort, and never past the ceiling.
+      for (let guard = 0; points.length > maxParticles && guard < 8; guard++) {
+        if (stepSec < secCeil) stepSec = Math.min(secCeil, stepSec * 1.15)
+        else if (stepCur < curCeil) stepCur = Math.min(curCeil, stepCur * 1.15)
+        else break
+        points = scan(raster, layout, stepCur, stepSec)
+      }
+      pitchInfo = { cur: stepCur / dpr, sec: stepSec / dpr }
 
       if (points.length) {
         let left = Infinity
@@ -428,6 +686,14 @@ export default function LyricParticles({
 
       const scatter = assemble && !reducedMotion.matches
       particles = points.map((p) => {
+        // Park each grain on a whole device pixel. A sample sits at the centre
+        // of a pixel, so an even-sized grain would rest exactly on a rounding
+        // boundary (x + 0.5 - s/2 ends in .5): the spring only has to leave it
+        // a hair off home for the drawn square to flip to the neighbouring
+        // pixel, which reads as a faint shiver on an otherwise still glyph.
+        const sDev = Math.max(1, Math.round(p.size * dpr))
+        const hx = (Math.floor(p.x * dpr - sDev / 2) + sDev / 2) / dpr
+        const hy = (Math.floor(p.y * dpr - sDev / 2) + sDev / 2) / dpr
         let ox = 0
         let oy = 0
         if (scatter) {
@@ -437,18 +703,19 @@ export default function LyricParticles({
           oy = Math.sin(angle) * radius * 0.6
         }
         return {
-          hx: p.x,
-          hy: p.y,
-          x: p.x + ox,
-          y: p.y + oy,
+          hx,
+          hy,
+          x: hx + ox,
+          y: hy + oy,
           vx: 0,
           vy: 0,
-          size: 0.78 + Math.random() * 0.8 + p.alpha * 0.45,
+          size: sDev / dpr,
+          sDev,
           alpha: p.alpha,
           windAt: p.windAt,
           windStart: -1,
-          windOx: p.x,
-          windOy: p.y,
+          windOx: hx,
+          windOy: hy,
           // A gentle breeze heading up and to the right, varied per grain.
           windDir: -0.46 + (Math.random() - 0.5) * 0.56,
           windSpeed: 34 + Math.random() * 86,
@@ -463,6 +730,7 @@ export default function LyricParticles({
       // Scattered dust needs most of a second on the springs before it has
       // settled onto its glyph; releasing it earlier peels it off mid-air.
       windReadyAt = fadeStart + (scatter ? 540 : 0)
+      report()
       wake()
     }
 
@@ -544,16 +812,27 @@ export default function LyricParticles({
       wake()
     }
 
+    /**
+     * Every grain is drawn on the device pixel grid: a fractional position
+     * would let the browser anti-alias each square into a blurry 2×2 smudge,
+     * which is what made low-density (100% / 125% scaled) screens look soft.
+     */
     function draw(fade: number, playTime = getPlaybackTime()) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      ctx.clearRect(0, 0, width, height)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
       ctx.fillStyle = '#ffffff'
 
       for (const g of ghosts) {
         const alpha = g.alpha * Math.max(0, 1 - g.life / g.ttl)
         if (alpha <= 0.003) continue
         ctx.globalAlpha = alpha * 0.85
-        ctx.fillRect(g.x - g.size / 2, g.y - g.size / 2, g.size, g.size)
+        const s = Math.max(1, Math.round(g.size * dpr))
+        ctx.fillRect(
+          Math.round(g.x * dpr - s / 2),
+          Math.round(g.y * dpr - s / 2),
+          s,
+          s,
+        )
       }
 
       const base = fade * 0.96
@@ -561,9 +840,26 @@ export default function LyricParticles({
         const alpha = p.alpha * base * windFade(p, playTime)
         if (alpha <= 0.003) continue
         ctx.globalAlpha = alpha
-        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size)
+        const s = p.sDev
+        ctx.fillRect(
+          Math.round(p.x * dpr - s / 2),
+          Math.round(p.y * dpr - s / 2),
+          s,
+          s,
+        )
       }
       ctx.globalAlpha = 1
+    }
+
+    /** `?debug=lyric`: surface the numbers that decide how sharp the dust is. */
+    function report() {
+      if (!DEBUG || !debugRef.current) return
+      debugRef.current.textContent =
+        `dpr ${dpr.toFixed(2)} · ${width}×${height} · ` +
+        `pitch ${pitchInfo.cur.toFixed(2)}/${pitchInfo.sec.toFixed(2)} css · ` +
+        `${particles.length} particles · ` +
+        `${Math.round(sizeScale * 100)}% ${sizeInfo.cur.toFixed(0)}/${sizeInfo.sec.toFixed(0)}px ` +
+        `${sizeInfo.lines} line${sizeInfo.lines === 1 ? '' : 's'}`
     }
 
     function step(now: number) {
@@ -648,6 +944,7 @@ export default function LyricParticles({
 
         let ax = (p.hx - p.x) * SPRING - p.vx * DAMPING
         let ay = (p.hy - p.y) * SPRING - p.vy * DAMPING
+        let pushed = false
 
         if (hovering) {
           const dx = p.x - px
@@ -659,6 +956,7 @@ export default function LyricParticles({
             const force = f * f * REPEL_FORCE
             ax += (dx / d) * force
             ay += (dy / d) * force
+            pushed = true
           }
         }
 
@@ -667,10 +965,22 @@ export default function LyricParticles({
         p.x += p.vx * dt
         p.y += p.vy * dt
 
-        if (!moving) {
-          const ex = p.x - p.hx
-          const ey = p.y - p.hy
-          if (p.vx * p.vx + p.vy * p.vy > 0.004 || ex * ex + ey * ey > 0.01) moving = true
+        const ex = p.x - p.hx
+        const ey = p.y - p.hy
+        const still = p.vx * p.vx + p.vy * p.vy <= 0.004 && ex * ex + ey * ey <= 0.01
+        if (still) {
+          // Settled: park exactly on the glyph. The loop keeps running while
+          // anything else moves (a drifting grain, the cursor nearby), and a
+          // particle left creeping towards home by float noise would sooner or
+          // later cross a pixel boundary and twitch.
+          if (!pushed) {
+            p.x = p.hx
+            p.y = p.hy
+            p.vx = 0
+            p.vy = 0
+          }
+        } else {
+          moving = true
         }
       }
 
@@ -706,8 +1016,10 @@ export default function LyricParticles({
 
     function sync(nextProps: SceneProps) {
       const windChanged = nextProps.wind !== windEnabled
+      const sizeChanged = nextProps.size !== sizeScale
       const endsChanged = nextProps.charEnds !== liveCharEnds
       windEnabled = nextProps.wind
+      sizeScale = nextProps.size
       liveCharEnds = nextProps.charEnds
       const nextVisible = nextProps.visible && !!nextProps.current
       if (!nextVisible) {
@@ -724,6 +1036,7 @@ export default function LyricParticles({
           }
           ctx.setTransform(1, 0, 0, 1, 0, 0)
           ctx.clearRect(0, 0, canvas.width, canvas.height)
+          report()
         }
         return
       }
@@ -782,7 +1095,11 @@ export default function LyricParticles({
       }
 
       if (!appeared && !changed) {
-        if (endsChanged) {
+        if (sizeChanged) {
+          // Re-fit the line in place: same words, new size, no scatter.
+          ghosts = []
+          rebuildPoints(false)
+        } else if (endsChanged) {
           rebuildPoints(false)
         } else if (windChanged) {
           if (!windEnabled) {
@@ -874,28 +1191,51 @@ export default function LyricParticles({
       wake()
     }
 
+    /** Re-measure after a size or zoom change; the pitch depends on both. */
+    function applyViewport() {
+      const w = window.innerWidth
+      const h = window.innerHeight
+      const nextDpr = pickDpr(w, h)
+      if (w === width && h === height && nextDpr === dpr) return
+      width = w
+      height = h
+      pointer.hovering = false
+      touchId = null
+      if (isVisible) {
+        ghosts = []
+        rebuildPoints(false)
+      } else {
+        dpr = nextDpr
+        canvas.width = Math.max(1, Math.round(width * dpr))
+        canvas.height = Math.max(1, Math.round(height * dpr))
+        report()
+      }
+    }
+
     function onResize() {
       window.clearTimeout(resizeTimer)
-      resizeTimer = window.setTimeout(() => {
-        const w = window.innerWidth
-        const h = window.innerHeight
-        if (w === width && h === height) return
-        width = w
-        height = h
-        pointer.hovering = false
-        touchId = null
-        if (isVisible) {
-          ghosts = []
-          rebuildPoints(false)
-        } else {
-          dpr = Math.min(window.devicePixelRatio || 1, width < 640 ? 3 : 2)
-          canvas.width = Math.max(1, Math.round(width * dpr))
-          canvas.height = Math.max(1, Math.round(height * dpr))
-        }
-      }, 140)
+      resizeTimer = window.setTimeout(applyViewport, 140)
+    }
+
+    /**
+     * Dragging the window to a display with another scale (or zooming) can
+     * leave the CSS size untouched, so `resize` never fires — watch the
+     * resolution itself as well, otherwise the canvas just gets stretched.
+     */
+    function onDprChange() {
+      watchDpr()
+      applyViewport()
+    }
+
+    function watchDpr() {
+      if (!window.matchMedia) return
+      dprQuery?.removeEventListener('change', onDprChange)
+      dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      dprQuery.addEventListener('change', onDprChange)
     }
 
     syncRef.current = sync
+    watchDpr()
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerdown', onPointerDown)
     window.addEventListener('pointerup', onPointerUp)
@@ -909,6 +1249,9 @@ export default function LyricParticles({
       syncRef.current = () => {}
       cancelAnimationFrame(raf)
       window.clearTimeout(resizeTimer)
+      insetEl?.remove()
+      insetEl = null
+      dprQuery?.removeEventListener('change', onDprChange)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerdown', onPointerDown)
       window.removeEventListener('pointerup', onPointerUp)
@@ -920,8 +1263,13 @@ export default function LyricParticles({
   }, [])
 
   useEffect(() => {
-    syncRef.current({ current, prev, next, charEnds, wind, visible, leaving })
-  }, [current, prev, next, charEnds, wind, visible, leaving])
+    syncRef.current({ current, prev, next, charEnds, wind, size, visible, leaving })
+  }, [current, prev, next, charEnds, wind, size, visible, leaving])
 
-  return <canvas ref={canvasRef} aria-hidden="true" />
+  return (
+    <>
+      <canvas ref={canvasRef} aria-hidden="true" />
+      {DEBUG && createPortal(<div ref={debugRef} className="lyric-debug" />, document.body)}
+    </>
+  )
 }

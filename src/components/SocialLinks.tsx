@@ -6,6 +6,7 @@ const COOLAPK_PATH = 'M26.208 20.416c-4.112-3.263-7.945-6.067-12.057-6.067a9.65 
 const LINKS = [
   {
     label: '爱发电',
+    host: 'afdian.com/a/leeklong2415',
     href: 'https://afdian.com/a/leeklong2415',
     icon: (
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -15,6 +16,7 @@ const LINKS = [
   },
   {
     label: '小红书',
+    host: 'xhslink.com',
     href: 'https://xhslink.com/o/32m2gZuV87X',
     icon: (
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -24,11 +26,13 @@ const LINKS = [
   },
   {
     label: 'GitHub',
+    host: 'github.com/LeeKLong',
     href: 'https://github.com/LeeKLong',
     icon: <i className="ri-github-fill" aria-hidden="true" />,
   },
   {
     label: '酷安',
+    host: 'coolapk.com/u/17296200',
     href: 'https://www.coolapk.com/u/17296200',
     icon: (
       <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
@@ -44,21 +48,33 @@ const LINKS = [
   },
 ]
 
-/** Bottom-right social links in frosted-glass circles. */
+/**
+ * Bottom-right social links: frosted-glass circles that unfold into a pill
+ * showing the site name and address on hover (after vinodjangid07's
+ * "thin-duck-22" on uiverse.io, MIT).
+ */
 export default function SocialLinks() {
   return (
     <aside aria-label="社交链接" className="social-dock fixed right-5 bottom-5 z-20 flex items-center gap-2.5">
-      {LINKS.map(({ label, href, icon }) => (
+      {LINKS.map(({ label, host, href, icon }) => (
         <a
           key={label}
           href={href}
           target="_blank"
           rel="noreferrer noopener"
-          aria-label={label}
-          title={label}
+          aria-label={`${label}（${host}）`}
+          title={`${label} · ${host}`}
           className="liquid-glass social-link"
         >
-          {icon}
+          <span className="social-sign">{icon}</span>
+          <span className="social-reveal" aria-hidden="true">
+            <span className="social-clip">
+              <span className="social-text">
+                <span className="social-name">{label}</span>
+                <span className="social-host">{host}</span>
+              </span>
+            </span>
+          </span>
         </a>
       ))}
     </aside>

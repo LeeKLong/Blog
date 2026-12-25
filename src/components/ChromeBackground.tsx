@@ -1,29 +1,16 @@
 import { useEffect, useRef } from 'react'
-import { CHROME_PALETTE, createChromeFlow } from '../flow'
-import { COVER_PALETTES } from '../utils/coverPalettes'
-import { getNowPlaying, subscribeNowPlaying } from '../utils/nowPlaying'
+import { createChromeFlow } from '../flow'
+import { getBgTheme, subscribeBgTheme } from '../utils/bgTheme'
 
-/** Full-viewport liquid-chrome gradient, rendered on the GPU. Purely decorative. */
+/** Full-viewport flow gradient scene, rendered on the GPU. Purely decorative. */
 export default function ChromeBackground() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    const flow = createChromeFlow(canvas)
-
-    // Bleed the backdrop from the current track's cover art while it is playing;
-    // fall back to the stock Chrome palette when paused or nothing is loaded.
-    let currentMid = ''
-    const syncPalette = () => {
-      const { active, mid, playing } = getNowPlaying()
-      const nextMid = active && playing ? mid : ''
-      if (nextMid === currentMid) return
-      currentMid = nextMid
-      flow.setPalette(COVER_PALETTES[nextMid] ?? CHROME_PALETTE)
-    }
-    const unsubscribe = subscribeNowPlaying(syncPalette)
-    syncPalette()
+    const flow = createChromeFlow(canvas, { scene: getBgTheme() })
+    const unsubscribe = subscribeBgTheme(() => flow.setScene(getBgTheme()))
 
     return () => {
       unsubscribe()

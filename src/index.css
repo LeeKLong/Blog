@@ -80,6 +80,21 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   height: 100%;
 }
 
+/* `?debug=lyric`: dpr / lattice pitch / particle count. */
+.lyric-debug {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 40;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(8, 14, 22, 0.72);
+  color: #cfe6ff;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  pointer-events: none;
+  white-space: pre;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hero-title,
   .lyrics {
@@ -189,6 +204,335 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   color: #fff;
   font-size: 13px;
+}
+
+/* Slider (after the Figma kit: 4px track, 6px white value, 24×16 pill knob). */
+.about-option.about-slider-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.about-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.about-slider-readout {
+  color: rgba(255, 255, 255, 0.62);
+  font-variant-numeric: tabular-nums;
+}
+
+.about-slider-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 24px;
+}
+
+.about-slider-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.24);
+  transition: background-color 0.25s ease;
+}
+
+.about-slider-wrap:hover .about-slider-rail {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* Ends at the knob's centre, so the fill tracks the pill exactly. */
+.about-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 6px;
+  margin-top: -3px;
+  width: calc(12px + (100% - 24px) * var(--fill, 0.5));
+  border-radius: 3px;
+  background: #fff;
+}
+
+.about-slider {
+  position: relative;
+  z-index: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.about-slider::-webkit-slider-runnable-track {
+  height: 24px;
+  background: transparent;
+}
+
+.about-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 16px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s ease;
+}
+
+.about-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+.about-slider:active::-webkit-slider-thumb {
+  transform: scale(0.96);
+}
+
+.about-slider::-moz-range-track {
+  height: 24px;
+  background: transparent;
+}
+
+.about-slider::-moz-range-thumb {
+  width: 24px;
+  height: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+.about-slider:focus-visible {
+  outline: none;
+}
+
+.about-slider:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid rgba(255, 255, 255, 0.6);
+  outline-offset: 2px;
+}
+
+/* Select (after the Figma kit: 48px pill trigger, 20px list, 36px rows). */
+.about-option.about-select-row {
+  gap: 16px;
+}
+
+.about-select-row > span {
+  flex: none;
+  white-space: nowrap;
+}
+
+.select {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.35s ease,
+    border-color 0.35s ease,
+    box-shadow 0.35s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.select-trigger:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.select[data-open] .select-trigger {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.select-trigger:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px #fff,
+    0 0 0 2px rgba(255, 255, 255, 0.45);
+}
+
+.select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-caret {
+  flex: none;
+  display: flex;
+  width: 16px;
+  height: 16px;
+  color: rgba(255, 255, 255, 0.72);
+  transition: transform 0.5s cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+.select-caret svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.select[data-open] .select-caret {
+  transform: rotate(180deg);
+}
+
+/*
+ * The list unfolds the way a social bubble opens: a 0fr → 1fr clip with the
+ * same 0.5s ease, the dark glass fading in over 0.35s, and each row settling
+ * out of a blur with a small stagger (see "Bottom-right social links").
+ */
+.select-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.5s cubic-bezier(0.3, 0, 0.2, 1),
+    visibility 0s linear 0.5s;
+}
+
+.select[data-open] .select-pop {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 0.5s cubic-bezier(0.3, 0, 0.2, 1),
+    visibility 0s;
+}
+
+/* 0fr → 1fr grows the clip to the list's own height, nothing left behind. */
+.select-clip {
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  box-shadow: 0 14px 34px rgba(2, 10, 22, 0);
+  transition: box-shadow 0.35s ease;
+}
+
+.select[data-open] .select-clip {
+  box-shadow: 0 14px 34px rgba(2, 10, 22, 0.34);
+}
+
+.select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: rgba(13, 26, 38, 0);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  backdrop-filter: blur(22px) saturate(1.35);
+  transition:
+    background-color 0.35s ease,
+    border-color 0.35s ease;
+}
+
+/*
+ * The list sits over the about panel's own copy, so its glass is nearly
+ * opaque: anything seen through it would ghost and blur behind the rows.
+ */
+.select[data-open] .select-list {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(13, 26, 38, 0.93);
+}
+
+.select-option {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border-radius: 10px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  filter: blur(10px);
+  transform: translateY(-6px);
+  transition:
+    opacity 0.4s ease,
+    filter 0.5s cubic-bezier(0.3, 0, 0.2, 1),
+    transform 0.5s cubic-bezier(0.3, 0, 0.2, 1),
+    background-color 0.14s ease;
+}
+
+.select[data-open] .select-option {
+  opacity: 1;
+  filter: blur(0);
+  transform: none;
+  /* Rows resolve one after another, like the address in a social bubble. */
+  transition-delay:
+    calc(0.06s + var(--i, 0) * 0.028s),
+    calc(0.06s + var(--i, 0) * 0.028s),
+    calc(0.06s + var(--i, 0) * 0.028s),
+    0s;
+}
+
+.select-option[data-active] {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.select-option[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.select-option[aria-selected="true"][data-active] {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 /* Pill switch: hollow ring knob when off, solid white knob when on. */
@@ -388,6 +732,12 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   .about-button,
   .about-toggle,
   .about-toggle-knob,
+  .select-trigger,
+  .select-caret,
+  .select-option,
+  .select-pop,
+  .select-clip,
+  .select-list,
   .autoplay-overlay,
   .autoplay-dialog,
   .autoplay-btn {
@@ -402,28 +752,100 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   animation: ui-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) 1.05s both;
 }
 
+/*
+ * A glass circle that unfolds into a pill on hover, showing the site name
+ * and address (after vinodjangid07's "thin-duck-22" on uiverse.io, MIT).
+ * The icon keeps its place on the right and the address unfolds to its
+ * left, so the dock grows inwards instead of off the screen.
+ */
 .social-link {
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
-  justify-content: center;
-  width: 40px;
   height: 40px;
   border-radius: 999px;
   color: rgba(255, 255, 255, 0.78);
   transition:
-    color 0.25s ease,
-    background-color 0.25s ease,
-    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    color 0.35s ease,
+    background-color 0.35s ease,
+    border-color 0.35s ease,
+    transform 0.2s ease;
 }
 
-.social-link:hover {
+.social-sign {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+}
+
+/* 0fr → 1fr lets the pill grow to exactly the width of its text. */
+.social-reveal {
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns 0.5s cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+.social-clip {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.social-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 2px 0 14px;
+  white-space: nowrap;
+  opacity: 0;
+  /* The address resolves out of a blur as the pill opens. */
+  filter: blur(10px);
+  transform: translateX(8px);
+  transition:
+    opacity 0.4s ease 0.06s,
+    filter 0.5s cubic-bezier(0.3, 0, 0.2, 1),
+    transform 0.5s cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+.social-name {
   color: #fff;
-  background: rgba(255, 255, 255, 0.16);
-  transform: translateY(-2px);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.social-host {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.social-link:hover,
+.social-link:focus-visible {
+  /* Darker glass once the address is showing, so the text stays legible
+     even over the bright band of the chrome backdrop. */
+  color: #fff;
+  background: rgba(11, 24, 35, 0.5);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.social-link:hover .social-reveal,
+.social-link:focus-visible .social-reveal {
+  grid-template-columns: 1fr;
+}
+
+.social-link:hover .social-text,
+.social-link:focus-visible .social-text {
+  opacity: 1;
+  filter: blur(0);
+  transform: none;
 }
 
 .social-link:active {
-  transform: translateY(0) scale(0.95);
+  transform: scale(0.97);
 }
 
 .social-link:focus-visible {
@@ -431,12 +853,12 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
   outline-offset: 2px;
 }
 
-.social-link i {
+.social-sign i {
   font-size: 20px;
   line-height: 1;
 }
 
-.social-link svg {
+.social-sign svg {
   width: 20px;
   height: 20px;
 }
@@ -446,7 +868,9 @@ body:has(.lyrics[data-visible="true"]) .hero-title {
     animation: none;
   }
 
-  .social-link {
+  .social-link,
+  .social-reveal,
+  .social-text {
     transition: none;
   }
 }
